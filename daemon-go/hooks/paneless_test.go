@@ -159,7 +159,7 @@ func TestPromptRegistersASessionOpenedBeforeSetup(t *testing.T) {
 		t.Fatal("the first prompt did not register the session")
 	}
 	update := record.find("POST /session/update")
-	if update == nil || update["name"] != "repow-project-1" || update["pane_id"] != nil {
+	if update == nil || update["peer_name"] != "repow-project-1" || update["pane_id"] != nil {
 		t.Fatalf("status update = %v", update)
 	}
 }
