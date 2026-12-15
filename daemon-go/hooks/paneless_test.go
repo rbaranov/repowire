@@ -487,4 +487,3 @@ func TestPanelessSessionTitleComesFromTheSessionRecord(t *testing.T) {
 		}
 	}
 }
-

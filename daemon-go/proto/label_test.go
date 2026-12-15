@@ -73,10 +73,10 @@ func TestTitleLabel(t *testing.T) {
 		{"Сайт/mac: экспорт PDF бледный", "Сайт/mac: экспорт PDF бледный"},
 		{"  Fix   the\tlogin\nflow ", "Fix the login flow"},
 		{"zero\u200bwidth\u202e override", "zerowidth override"},
-		{"repowire-5c", ""},   // a runtime's default name is an address
-		{"backend", ""},       // so is a one-word name
-		{"Orchestrator", ""},  // never reads as the coordinating agent
-		{"HUMAN", ""},         // nor as the human
+		{"repowire-5c", ""},    // a runtime's default name is an address
+		{"backend", ""},        // so is a one-word name
+		{"Orchestrator", ""},   // never reads as the coordinating agent
+		{"HUMAN", ""},          // nor as the human
 		{"@telegram says", ""}, // nor as a handle
 		{"", ""},
 		{" \n ", ""},
@@ -112,4 +112,3 @@ func TestLabelsReadTheSessionTitle(t *testing.T) {
 		}
 	}
 }
-

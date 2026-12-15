@@ -87,4 +87,3 @@ func TestRenderPeersShowsTheSessionTitleUnderItsAddress(t *testing.T) {
 		}
 	}
 }
-
