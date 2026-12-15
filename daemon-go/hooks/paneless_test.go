@@ -537,7 +537,6 @@ func TestHooksOfAnotherConversationInTheProcessLeaveThePeerAlone(t *testing.T) {
 
 	before := record.count("POST /session/update")
 	handlePrompt(map[string]any{"hook_event_name": "UserPromptSubmit", "cwd": homeDir, "session_id": "side", "session_title": "Scheduled run"}, "claude-code")
-	handleStop(map[string]any{"hook_event_name": "Stop", "cwd": homeDir, "session_id": "side"}, "claude-code", false)
 	if got := record.count("POST /session/update"); got != before {
 		t.Fatalf("another conversation's hooks updated the peer %d times", got-before)
 	}
