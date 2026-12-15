@@ -89,9 +89,17 @@ func RunAdopt() int {
 		return 1
 	}
 	adopted, present, skipped := 0, 0, 0
+	_, _, parents, _ := processSnapshot()
+	panes := tmuxPanePIDs()
 	for _, socket := range claudeInboxSockets() {
 		pid := socketPID(socket)
 		if pid <= 0 || !pidAlive(pid) {
+			continue
+		}
+		if descendsFrom(pid, parents, panes) {
+			// A session in a tmux pane joins through its pane; a second,
+			// pane-less registration would give it two hooks.
+			present++
 			continue
 		}
 		key := panelessKey(pid)
@@ -147,4 +155,35 @@ func pidFileAlive(path string) bool {
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	return err == nil && pidAlive(pid)
+}
+
+// tmuxPanePIDs is the set of processes tmux started in its panes, empty when
+// there is no tmux server.
+func tmuxPanePIDs() map[int]bool {
+	panes := map[int]bool{}
+	out, err := exec.Command("tmux", "list-panes", "-a", "-F", "#{pane_pid}").Output()
+	if err != nil {
+		return panes
+	}
+	for _, field := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(field); err == nil && pid > 0 {
+			panes[pid] = true
+		}
+	}
+	return panes
+}
+
+// descendsFrom reports whether pid is one of roots or runs under one.
+func descendsFrom(pid int, parents map[int]int, roots map[int]bool) bool {
+	for hops := 0; pid > 1 && hops < 64; hops++ {
+		if roots[pid] {
+			return true
+		}
+		parent, ok := parents[pid]
+		if !ok || parent == pid {
+			return false
+		}
+		pid = parent
+	}
+	return false
 }

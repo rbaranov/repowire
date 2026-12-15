@@ -388,3 +388,16 @@ func TestAdoptEnvironmentDropsTheCallersSession(t *testing.T) {
 		t.Fatalf("environment = %v", got)
 	}
 }
+
+func TestAdoptLeavesTmuxSessionsToTheirPanes(t *testing.T) {
+	parents := map[int]int{300: 200, 200: 100, 100: 1, 400: 1, 500: 500}
+	panes := map[int]bool{100: true}
+	for pid, want := range map[int]bool{300: true, 200: true, 100: true, 400: false, 500: false, 999: false} {
+		if got := descendsFrom(pid, parents, panes); got != want {
+			t.Fatalf("descendsFrom(%d) = %v, want %v", pid, got, want)
+		}
+	}
+	if descendsFrom(300, parents, map[int]bool{}) {
+		t.Fatal("no tmux: nothing is in a pane")
+	}
+}
