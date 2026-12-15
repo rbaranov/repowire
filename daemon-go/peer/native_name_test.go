@@ -160,8 +160,8 @@ func TestApplyNativeNameKeepsADerivedAddressWhenTheTitleIsNewToTheDaemon(t *test
 	a := registerAt(t, r, "/work/a", proto.AgentClaudeCode)
 	b := registerAt(t, r, "/work/b", proto.AgentCodex)
 	r.ApplyNativeName(ctx, a, "Сайт: шапка")
-	if name, _ := r.ApplyNativeName(ctx, b, "Сайт: шапка"); name != "sayt-shapka-2" {
-		t.Fatalf("second holder = %q, want sayt-shapka-2", name)
+	if name, _ := r.ApplyNativeName(ctx, b, "Сайт: шапка"); name != "sait-shapka-2" {
+		t.Fatalf("second holder = %q, want sait-shapka-2", name)
 	}
 	r.mu.Lock()
 	delete(r.peers[b].peer.Metadata, nativeNameKey) // what a restart forgets
@@ -169,7 +169,7 @@ func TestApplyNativeNameKeepsADerivedAddressWhenTheTitleIsNewToTheDaemon(t *test
 	if _, err := r.MarkOffline(ctx, a, false); err != nil {
 		t.Fatal(err)
 	}
-	if name, _ := r.ApplyNativeName(ctx, b, "Сайт: шапка"); name != "sayt-shapka-2" {
+	if name, _ := r.ApplyNativeName(ctx, b, "Сайт: шапка"); name != "sait-shapka-2" {
 		t.Fatalf("a title new to the daemon re-derived the address to %q", name)
 	}
 	p, _ := r.GetPeer(b)
