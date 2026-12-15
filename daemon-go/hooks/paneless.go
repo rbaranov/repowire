@@ -264,4 +264,3 @@ func foreignSession(backend, key, sessionID string) bool {
 	main := claudeSessionRecord(pid).SessionID
 	return main != "" && main != sessionID
 }
-
