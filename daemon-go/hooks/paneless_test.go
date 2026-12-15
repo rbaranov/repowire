@@ -287,3 +287,33 @@ func TestSecondSessionStartInOneProcessKeepsThePeer(t *testing.T) {
 		t.Fatalf("keyPeerID = %q", got)
 	}
 }
+
+// After a rename (a peer takes its session title) a pane-less hook must
+// reconnect under the new name: the daemon matches it by name.
+func TestPanelessReconnectUsesTheCurrentName(t *testing.T) {
+	panelessTestEnvironment(t, true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/peers/repow-project-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-project-1", "display_name": "renamed"})
+		case "/peers/repow-other":
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-somebody-else", "display_name": "stranger"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	configureHookTestDaemon(t, server.URL)
+	if got := currentDisplayName("repow-project-1", "project"); got != "renamed" {
+		t.Fatalf("name = %q, want the daemon's", got)
+	}
+	if got := currentDisplayName("repow-other", "project"); got != "project" {
+		t.Fatalf("took another peer's name: %q", got)
+	}
+	if got := currentDisplayName("repow-missing", "project"); got != "project" {
+		t.Fatalf("unknown peer: %q", got)
+	}
+	if got := currentDisplayName("", "project"); got != "project" {
+		t.Fatalf("no peer id: %q", got)
+	}
+}

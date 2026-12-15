@@ -311,6 +311,11 @@ func RunWS() int {
 			continue
 		}
 		conn.SetReadLimit(proto.FrameReadLimit)
+		if paneless {
+			// The daemon admits a pane-less reconnect only under the peer's
+			// current name, and a peer is renamed after its session title.
+			displayName = currentDisplayName(peerID, displayName)
+		}
 		connect := wsConnectFrame(displayName, circle, backend, cwd, daemonPaneID(paneID), source)
 		if paneless {
 			delete(connect, "pane_id")
