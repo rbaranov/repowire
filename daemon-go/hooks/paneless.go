@@ -3,6 +3,7 @@ package hooks
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -190,4 +191,22 @@ func endPanelessSession(key string) {
 	killPIDFile(wsHookPath(key, ".pid"), 15)
 	ClearPaneRuntimeState(key)
 	_ = os.Remove(wsHookPath(key, ".lock"))
+}
+
+// currentDisplayName is the name the daemon holds for peerID now, or fallback
+// when the daemon cannot say. A pane proves a tmux hook's identity whatever it
+// is called; a pane-less hook is matched against its durable mapping by name,
+// so a hook that kept the name it started under is refused after a rename.
+func currentDisplayName(peerID, fallback string) string {
+	if peerID == "" {
+		return fallback
+	}
+	peer := daemonGet("/peers/" + url.PathEscape(peerID))
+	if nested, ok := peer["peer"].(map[string]any); ok {
+		peer = nested
+	}
+	if stringValue(peer, "peer_id") != peerID {
+		return fallback
+	}
+	return firstNonempty(stringValue(peer, "display_name"), fallback)
 }
