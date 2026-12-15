@@ -78,11 +78,30 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	payload := Normalize(raw, backend)
 	cwd := firstNonempty(payload.CWD, mustGetwd())
 	info := getTmuxInfo()
+	// key names the local hook state: the pane, or the agent process of a
+	// session outside tmux when daemon.paneless_claude is on.
+	key, paneless := info.PaneID, false
+	if key == "" && panelessEnabled(backend) {
+		key = panelessKey(panelessAgentPID())
+		paneless = key != ""
+	}
+	agentPIDNow := func() int {
+		if paneless {
+			return panelessKeyPID(key)
+		}
+		return hookAgentPID(info.PaneID)
+	}
 	if payload.Event == "SessionEnd" || stringValue(raw, "hook_event_name") == "SessionEnd" {
 		if stringValue(raw, "reason") != "clear" {
-			meta := ReadPaneRuntimeMetadata(info.PaneID)
+			meta := ReadPaneRuntimeMetadata(key)
 			peerID := firstNonempty(stringValue(meta, "peer_id"), peerForPane(info.PaneID))
-			markOffline(peerID, "session_end", "session_end_hook", "SessionEnd reason="+firstNonempty(stringValue(raw, "reason"), "unknown"), info.PaneID, hookAgentPID(info.PaneID))
+			if paneless {
+				peerID = keyPeerID(key)
+			}
+			markOffline(peerID, "session_end", "session_end_hook", "SessionEnd reason="+firstNonempty(stringValue(raw, "reason"), "unknown"), info.PaneID, agentPIDNow())
+			if paneless {
+				endPanelessSession(key)
+			}
 		}
 		return 0
 	}
@@ -90,17 +109,17 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		return 0
 	}
 
-	lock, err := os.OpenFile(wsHookPath(info.PaneID, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(wsHookPath(key, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		errf("session: open ws-hook lock: %v", err)
 		return 0
 	}
 	locked := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
-	prior := ReadPaneRuntimeMetadata(info.PaneID)
+	prior := ReadPaneRuntimeMetadata(key)
 	needsTakeover := !locked
 	livePeerID := ""
 	if needsTakeover {
-		livePeerID = peerForPane(info.PaneID)
+		livePeerID = keyPeerID(key)
 	}
 	priorPeerID := firstNonempty(stringValue(prior, "peer_id"), livePeerID)
 	if needsTakeover && reusablePaneRegistration(prior, payload.SessionID, cwd, backend, priorPeerID, livePeerID) {
@@ -108,7 +127,12 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		return 0
 	}
 
-	hint := consumeSpawnHint(cwd, backend)
+	// A spawn hint belongs to the tmux pane the daemon spawned; a paneless
+	// session must leave it queued for that pane.
+	var hint map[string]any
+	if !paneless {
+		hint = consumeSpawnHint(cwd, backend)
+	}
 	_, circle, circleSource, boundaryErr := tmuxPlacement(info)
 	if boundaryErr != nil {
 		errf("session: load circle boundary: %v", boundaryErr)
@@ -118,13 +142,16 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	if circle == "" && info.PaneID != "" && hint != nil {
 		circle, circleSource = stringValue(hint, "circle"), "spawn_hint"
 	}
+	if paneless {
+		circle, circleSource = panelessCircle(cwd), "fallback"
+	}
 	if circle == "" {
 		errf("session: no circle for %s; start in tmux or spawn with --circle", backend)
 		lock.Close()
 		return 0
 	}
-	agentPID := hookAgentPID(info.PaneID)
-	if certified := validateCertificateIdentity(backend, cwd, info.PaneID, agentPID); certified != nil {
+	agentPID := agentPIDNow()
+	if certified := validateKeyCertificate(backend, cwd, key, agentPID); certified != nil {
 		hint = map[string]any{
 			"peer_id": stringValue(certified, "peer_id"),
 			"role":    stringValue(certified, "role"),
@@ -173,7 +200,7 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		setTmuxSocket(request)
 	}
 	if hint != nil {
-		if info.PaneID != "" {
+		if info.PaneID != "" || paneless {
 			if value := stringValue(hint, "peer_id"); value != "" {
 				request["peer_id"] = value
 			}
@@ -208,7 +235,7 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		return 0
 	}
 	if needsTakeover {
-		killPIDFile(wsHookPath(info.PaneID, ".pid"), syscall.SIGTERM)
+		killPIDFile(wsHookPath(key, ".pid"), syscall.SIGTERM)
 		for i := 0; i < 10; i++ {
 			if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
 				locked = true
@@ -217,13 +244,13 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 			time.Sleep(500 * time.Millisecond)
 		}
 		if !locked {
-			killPIDFile(wsHookPath(info.PaneID, ".pid"), syscall.SIGKILL)
+			killPIDFile(wsHookPath(key, ".pid"), syscall.SIGKILL)
 			_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
 		}
 		if priorPeerID != "" && priorPeerID != peerID {
 			markOffline(priorPeerID, "pane_takeover", "session_start_takeover", "pane "+info.PaneID+" taken over by "+peerID, info.PaneID, intValue(prior, "agent_pid"))
 		}
-		ClearPaneRuntimeState(info.PaneID)
+		ClearPaneRuntimeState(key)
 	}
 	meta := map[string]any{
 		"backend": backend, "cwd": cwd, "display_name": displayName,
@@ -239,8 +266,8 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	if cert, ok := registered["birth_certificate"].(map[string]any); ok {
 		meta["birth_certificate"] = cert
 	}
-	_ = writeMetadata(info.PaneID, meta)
-	if err := startSessionWSHook(info.PaneID, peerID, displayName, backend, cwd, agentPID, lock); err != nil {
+	_ = writeMetadata(key, meta)
+	if err := startSessionWSHook(key, peerID, displayName, backend, cwd, agentPID, lock); err != nil {
 		errf("failed to start WebSocket hook: %v", err)
 	}
 	lock.Close()
@@ -291,7 +318,8 @@ func runStop(backend string, remindersOnly bool) int {
 		return 0
 	}
 	payload := Normalize(raw, backend)
-	paneID := getPaneID()
+	paneID := hookKey(backend)
+	paneless := isPanelessKey(paneID)
 	if paneID != "" {
 		_ = os.Remove(streamerPIDPath(paneID))
 	}
@@ -303,23 +331,30 @@ func runStop(backend string, remindersOnly bool) int {
 	user, assistant, turnID, calls := stopTurn(entries, payload.ResponseText)
 	user, assistant = strings.TrimSpace(user), strings.TrimSpace(assistant)
 	peer := getDisplayName()
-	if user != "" {
-		postChatTurn(peer, "user", user, nil, paneID, payload.SessionID, "")
+	if paneless {
+		// No pane names the session to the daemon; its peer_id does.
+		peer = keyPeerID(paneID)
 	}
-	if assistant != "" {
-		postChatTurn(peer, "assistant", assistant, calls, paneID, payload.SessionID, turnID)
+	if user != "" && peer != "" {
+		postChatTurn(peer, "user", user, nil, daemonPaneID(paneID), payload.SessionID, "")
+	}
+	if assistant != "" && peer != "" {
+		postChatTurn(peer, "assistant", assistant, calls, daemonPaneID(paneID), payload.SessionID, turnID)
 	}
 	// A session with no native inbox (hooks-only Codex, Claude Code before
 	// 2.1.224) cannot take mail between turns: its mail waits in the queue,
 	// and this Stop is how it arrives (an open-question reminder included).
 	// A session with one gets its mail delivered, so its Stop never blocks.
 	queued := ""
-	if paneID != "" && stopDrainsQueue(backend) {
+	if paneID != "" && !paneless && stopDrainsQueue(backend) {
 		queued = queuedDeliveryBlock(paneID)
 	}
 	identifier, byPane := peer, false
-	if paneID != "" {
+	if paneID != "" && !paneless {
 		identifier, byPane = paneID, true
+	}
+	if paneless && identifier == "" {
+		return 0 // not on the mesh yet: the next prompt registers it
 	}
 	if !updateStatus(identifier, "online", "idle", payload.Model, byPane, nativeFields(sessionTitles(entries))) {
 		errf("stop: failed to update status for %s", identifier)
@@ -356,8 +391,9 @@ func handlePrompt(raw map[string]any, backend string) int {
 	if payload.Event != "UserPromptSubmit" {
 		return 0
 	}
-	pane := getPaneID()
-	updated := pane != "" && updateStatus(pane, "busy", "working", payload.Model, true, nativeFields(payload.SessionTitle, ""))
+	pane := hookKey(backend)
+	paneless := isPanelessKey(pane)
+	updated := pane != "" && updateKeyStatus(pane, "busy", "working", payload.Model, nativeFields(payload.SessionTitle, ""))
 	staleInbox := backend == "claude-code" && pane != "" && claudeInboxMetadataStale(ReadPaneRuntimeMetadata(pane), backend)
 	if backend == "claude-code" && pane != "" && (!updated || staleInbox) {
 		repair := make(map[string]any, len(raw))
@@ -366,20 +402,19 @@ func handlePrompt(raw map[string]any, backend string) int {
 		}
 		repair["hook_event_name"] = "SessionStart"
 		repairPromptSession(repair, backend, false)
-		updated = updateStatus(pane, "busy", "working", payload.Model, true, nativeFields(payload.SessionTitle, ""))
+		updated = updateKeyStatus(pane, "busy", "working", payload.Model, nativeFields(payload.SessionTitle, ""))
 	}
 	if pane != "" && !updated {
 		errf("prompt: failed to update status for pane %s", pane)
 	}
 	// Block-level chat_turn_delta events: the work tree is live during a turn.
-	if backend == "claude-code" && pane != "" && payload.TranscriptPath != "" {
+	if backend == "claude-code" && pane != "" && !paneless && payload.TranscriptPath != "" {
 		startChatStreamer(payload.TranscriptPath, getDisplayName(), pane, payload.SessionID)
 	}
 	// A peer that pulls its mail hears how much is waiting; nothing else is
 	// added to the prompt.
 	if pane != "" {
-		self := daemonGet(proto.PaneLookupPath(pane))
-		if hint := unreadHint(stringValue(self, "peer_id")); hint != "" {
+		if hint := unreadHint(keyPeerID(pane)); hint != "" {
 			printJSON(map[string]any{"hookSpecificOutput": map[string]any{
 				"hookEventName": "UserPromptSubmit", "additionalContext": hint,
 			}})
@@ -395,7 +430,7 @@ func runNotification() int {
 		return 0
 	}
 	if stringValue(raw, "hook_event_name") == "Notification" && stringValue(raw, "notification_type") == "idle_prompt" {
-		if pane := getPaneID(); pane != "" && !updateStatus(pane, "online", "awaiting_input", "", true, nil) {
+		if pane := hookKey("claude-code"); pane != "" && !updateKeyStatus(pane, "online", "awaiting_input", "", nil) {
 			errf("notification: failed to update status for pane %s", pane)
 		}
 	}

@@ -38,8 +38,11 @@ func startWSHook(paneID, peerID, displayName, backend, cwd string, agentPID int,
 		"REPOWIRE_AGENT_PID="+strconv.Itoa(agentPID),
 		"REPOWIRE_BACKEND="+backend,
 		"REPOWIRE_HOOK_LOCK_FD=3",
-		"TMUX_PANE="+paneID,
+		"TMUX_PANE="+daemonPaneID(paneID),
 	)
+	if isPanelessKey(paneID) {
+		env = append(env, panelessSlotEnv+"="+paneID)
+	}
 	meta := ReadPaneRuntimeMetadata(paneID)
 	if socket := stringValue(meta, "claude_messaging_socket"); socket != "" {
 		env = append(env, claudeMessagingSocketEnv+"="+socket)
@@ -205,15 +208,30 @@ func RunWS() int {
 		syscall.CloseOnExec(fd)
 	}
 	paneID := os.Getenv("TMUX_PANE")
+	// A paneless session (daemon.paneless_claude) has no pane: its state is
+	// keyed on its agent process, and nothing below asks tmux about it.
+	paneless := false
 	if paneID == "" {
-		errf("ws-hook: TMUX_PANE not set")
-		return 1
+		if paneID = os.Getenv(panelessSlotEnv); !isPanelessKey(paneID) {
+			errf("ws-hook: TMUX_PANE not set")
+			return 1
+		}
+		paneless = true
 	}
-	info := getTmuxInfo()
-	boundary, circle, source, err := tmuxPlacement(info)
-	if err != nil {
-		errf("ws-hook: load circle boundary: %v", err)
-		return 1
+	var info tmuxInfo
+	var boundary proto.CircleBoundary
+	var circle, source string
+	if paneless {
+		cwd, _ := os.Getwd()
+		boundary, circle, source = proto.CircleBoundarySession, panelessCircle(cwd), "fallback"
+	} else {
+		var err error
+		info = getTmuxInfo()
+		boundary, circle, source, err = tmuxPlacement(info)
+		if err != nil {
+			errf("ws-hook: load circle boundary: %v", err)
+			return 1
+		}
 	}
 	if circle == "" {
 		errf("ws-hook: no tmux circle; spawn the peer with --circle")
@@ -234,11 +252,14 @@ func RunWS() int {
 	cwd, _ := os.Getwd()
 	peerID := os.Getenv("REPOWIRE_PEER_ID")
 	lastPeerID := peerID
-	expectedCommand, replacementPID := capturePaneBaseline(paneID)
+	expectedCommand, replacementPID := "", 0
+	if !paneless {
+		expectedCommand, replacementPID = capturePaneBaseline(paneID)
+	}
 	if replacementPID > 0 {
 		agentPID = replacementPID
 	}
-	if expectedCommand == "" {
+	if expectedCommand == "" && !paneless {
 		if command, ok := tmuxValue(paneID, "#{pane_current_command}"); ok {
 			command = strings.TrimPrefix(strings.ToLower(command), "-")
 			if !shellCommands[command] {
@@ -254,13 +275,23 @@ func RunWS() int {
 		// retrying forever. Only tmux reached and the pane absent counts, on
 		// two retries in a row: a terminal offline retires the peer, and
 		// every hook reconnects at once after a daemon restart.
-		var gone bool
-		if goneStrikes, gone = nextGoneStrikes(goneStrikes, paneGone(paneID)); gone {
-			markOffline(lastPeerID, "pane_gone", "ws_hook", fmt.Sprintf("pane %s is gone", paneID), paneID, agentPID)
-			ClearPaneRuntimeState(paneID)
-			return 0
+		if paneless {
+			// The agent process is all there is to watch: once it has exited
+			// (or its pid was recycled) the session is over.
+			if panelessAgentGone(session) {
+				markOffline(lastPeerID, "agent_exited", "ws_hook", fmt.Sprintf("agent pid %d exited", session.pid), "", session.pid)
+				ClearPaneRuntimeState(paneID)
+				return 0
+			}
+		} else {
+			var gone bool
+			if goneStrikes, gone = nextGoneStrikes(goneStrikes, paneGone(paneID)); gone {
+				markOffline(lastPeerID, "pane_gone", "ws_hook", fmt.Sprintf("pane %s is gone", paneID), paneID, agentPID)
+				ClearPaneRuntimeState(paneID)
+				return 0
+			}
 		}
-		if agentPID > 0 && !pidAlive(agentPID) {
+		if !paneless && agentPID > 0 && !pidAlive(agentPID) {
 			if replacement := findExpectedAgentPID(paneID, expectedCommand); replacement > 0 && replacement != agentPID {
 				agentPID = replacement
 			} else if safe := paneSafe(paneID, expectedCommand); safe != nil && !*safe {
@@ -280,11 +311,14 @@ func RunWS() int {
 			continue
 		}
 		conn.SetReadLimit(proto.FrameReadLimit)
-		connect := wsConnectFrame(displayName, circle, backend, cwd, paneID, source)
+		connect := wsConnectFrame(displayName, circle, backend, cwd, daemonPaneID(paneID), source)
+		if paneless {
+			delete(connect, "pane_id")
+		}
 		if target := tmuxSession(info); target != "" {
 			connect["tmux_session"] = target
 		}
-		if paneID != "" {
+		if !paneless {
 			setTmuxSocket(connect)
 		}
 		if peerID != "" {
@@ -348,7 +382,9 @@ func RunWS() int {
 		_ = writeMetadata(paneID, meta)
 
 		exited := make(chan bool, 1)
-		if agentPID > 0 {
+		if paneless {
+			go watchPanelessAgent(ctx, conn, session, exited)
+		} else if agentPID > 0 {
 			go watchAgent(ctx, conn, paneID, agentPID, expectedCommand, exited)
 		}
 		stop := false
@@ -358,7 +394,7 @@ func RunWS() int {
 				select {
 				case gone := <-exited:
 					if gone {
-						markOffline(lastPeerID, "agent_exited", "ws_hook", fmt.Sprintf("agent pid %d for pane %s exited", agentPID, paneID), paneID, agentPID)
+						markOffline(lastPeerID, "agent_exited", "ws_hook", fmt.Sprintf("agent pid %d for pane %s exited", agentPID, paneID), daemonPaneID(paneID), agentPID)
 						ClearPaneRuntimeState(paneID)
 						_ = conn.CloseNow()
 						cancel()
@@ -367,6 +403,11 @@ func RunWS() int {
 				default:
 				}
 				break
+			}
+			if paneless && stringValue(message, "type") == "ping" {
+				// No pane to prove: the pong only restates the circle.
+				_ = wsjson.Write(ctx, conn, map[string]any{"type": "pong", "circle": circle})
+				continue
 			}
 			stop, unsafeStrikes = handleMessage(ctx, conn, message, paneID, expectedCommand, boundary, unsafeStrikes)
 		}
@@ -408,6 +449,28 @@ func reportedPID(session agentProcess, watched int) int {
 		return session.pid
 	}
 	return watched
+}
+
+// watchPanelessAgent ends a paneless session's connection once its agent
+// process is gone; there is no pane whose state could say otherwise.
+func watchPanelessAgent(ctx context.Context, conn *websocket.Conn, session agentProcess, exited chan<- bool) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if panelessAgentGone(session) {
+				select {
+				case exited <- true:
+				default:
+				}
+				_ = conn.Close(websocket.StatusNormalClosure, "agent exited")
+				return
+			}
+		}
+	}
 }
 
 func watchAgent(ctx context.Context, conn *websocket.Conn, paneID string, agentPID int, expectedCommand string, exited chan<- bool) {

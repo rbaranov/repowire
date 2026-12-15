@@ -27,6 +27,16 @@ func resolveMCPIdentity(codexThreadID string) (string, string, string) {
 	paneID := getPaneID()
 	agentPID := os.Getppid()
 	paneMeta := ReadPaneRuntimeMetadata(paneID)
+	// A paneless Claude Code session (daemon.paneless_claude) was registered
+	// by its hooks under its agent process; the shim only proves that identity
+	// and never registers one itself.
+	if paneID == "" && backend == "claude-code" && panelessConfigured() {
+		if key := panelessKey(panelessAgentPID()); keyPeerID(key) != "" {
+			if peer, cert := validateKeyCertificateWithCert(backend, cwd, key, panelessKeyPID(key)); peer != nil {
+				return firstNonempty(stringValue(peer, "peer_id"), stringValue(peer, "display_name")), stringValue(cert, "nonce"), ""
+			}
+		}
+	}
 	if backend == "codex" {
 		threadID := firstNonempty(codexThreadID, os.Getenv("CODEX_THREAD_ID"))
 		if cert, ok := ReadRuntimeIdentity(backend, threadID)["birth_certificate"].(map[string]any); ok {
@@ -160,6 +170,25 @@ func certificateProblem(cert map[string]any) string {
 func validateCertificateIdentity(backend, cwd, paneID string, agentPID int) map[string]any {
 	peer, _ := validateCertificateIdentityWithCert(backend, cwd, paneID, agentPID)
 	return peer
+}
+
+// validateKeyCertificate is validateCertificateIdentity for a hook state key:
+// a paneless key reads its own metadata but is never sent as a pane id.
+func validateKeyCertificate(backend, cwd, key string, agentPID int) map[string]any {
+	peer, _ := validateKeyCertificateWithCert(backend, cwd, key, agentPID)
+	return peer
+}
+
+func validateKeyCertificateWithCert(backend, cwd, key string, agentPID int) (map[string]any, map[string]any) {
+	if !isPanelessKey(key) {
+		return validateCertificateIdentityWithCert(backend, cwd, key, agentPID)
+	}
+	var certificates []map[string]any
+	if cert, ok := ReadPaneRuntimeMetadata(key)["birth_certificate"].(map[string]any); ok {
+		certificates = append(certificates, cert)
+	}
+	certificates = append(certificates, birthcert.ForPID(backend, agentPID)...)
+	return validateCertificates(backend, cwd, "", agentPID, certificates)
 }
 
 func validateCertificateIdentityWithCert(backend, cwd, paneID string, agentPID int) (map[string]any, map[string]any) {
