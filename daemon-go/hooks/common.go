@@ -339,7 +339,8 @@ func updateStatus(identifier, status, turnState, model string, byPane bool, nati
 	if identifier == "" {
 		return false
 	}
-	payload := map[string]any{"name": identifier, "status": status}
+	// The daemon addresses a session update by peer_name or pane_id.
+	payload := map[string]any{"name": identifier, "peer_name": identifier, "status": status}
 	for key, value := range native {
 		payload[key] = value
 	}
@@ -347,6 +348,7 @@ func updateStatus(identifier, status, turnState, model string, byPane bool, nati
 		payload["pane_id"] = identifier
 		setTmuxSocket(payload)
 		delete(payload, "name")
+		delete(payload, "peer_name")
 	}
 	if turnState != "" {
 		payload["turn_state"] = turnState
