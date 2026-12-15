@@ -23,7 +23,7 @@ var (
 
 func Run(args []string) int {
 	if len(args) == 0 {
-		errf("usage: repowire hook <session|stop|prompt|notification|pretooluse>")
+		errf("usage: repowire hook <session|stop|prompt|notification|pretooluse|adopt>")
 		return 2
 	}
 	name := args[0]
@@ -47,6 +47,8 @@ func Run(args []string) int {
 		return runNotification()
 	case "pretooluse":
 		return runPreToolUse(*backend)
+	case "adopt":
+		return RunAdopt()
 	default:
 		errf("unknown hook %q", name)
 		return 2
@@ -78,6 +80,11 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	payload := Normalize(raw, backend)
 	cwd := firstNonempty(payload.CWD, mustGetwd())
 	info := getTmuxInfo()
+	if panelessAdoptPID() > 0 {
+		// Run by `repowire hook adopt` for another process: whatever pane
+		// this command sits in is not that session's.
+		info = tmuxInfo{}
+	}
 	// key names the local hook state: the pane, or the agent process of a
 	// session outside tmux when daemon.paneless_claude is on.
 	key, paneless := info.PaneID, false
@@ -300,7 +307,12 @@ func claudeInboxMetadataStale(meta map[string]any, backend string) bool {
 		return false
 	}
 	registered := strings.TrimPrefix(stringValue(meta, "claude_messaging_socket"), "uds:")
-	return registered != current
+	if registered != current {
+		return true
+	}
+	// An adopted session was registered without its inbox token; its own
+	// hook has one, and re-registers so its mail is delivered as its own.
+	return os.Getenv(claudeMessagingTokenEnv) != "" && stringValue(meta, "claude_messaging_token") == ""
 }
 
 func runStop(backend string, remindersOnly bool) int {

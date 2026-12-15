@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -2169,7 +2170,7 @@ func baseFolder(path string) string {
 func sanitizeFolder(name string) string {
 	var b strings.Builder
 	prevDash := false
-	for _, c := range name {
+	for _, c := range transliterate(name) {
 		ok := c == '.' || c == '_' || c == '-' ||
 			(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 		if !ok {
@@ -2189,6 +2190,37 @@ func sanitizeFolder(name string) string {
 		return out
 	}
 	return "peer"
+}
+
+// cyrillicLatin maps Cyrillic letters to Latin. A display_name is ASCII, and
+// without this a title or folder written in Cyrillic lost every letter: such
+// sessions all ended up with the same name.
+var cyrillicLatin = map[rune]string{
+	'а': "a", 'б': "b", 'в': "v", 'г': "g", 'д': "d", 'е': "e", 'ё': "e", 'ж': "zh", 'з': "z",
+	'и': "i", 'й': "i", 'к': "k", 'л': "l", 'м': "m", 'н': "n", 'о': "o", 'п': "p", 'р': "r",
+	'с': "s", 'т': "t", 'у': "u", 'ф': "f", 'х': "kh", 'ц': "ts", 'ч': "ch", 'ш': "sh", 'щ': "shch",
+	'ъ': "", 'ы': "y", 'ь': "", 'э': "e", 'ю': "iu", 'я': "ia",
+	'і': "i", 'ї': "i", 'є': "e", 'ґ': "g", 'ў': "u",
+	'ә': "a", 'ғ': "g", 'қ': "q", 'ң': "n", 'ө': "o", 'ұ': "u", 'ү': "u", 'һ': "h",
+}
+
+// transliterate replaces Cyrillic letters with their Latin spelling and
+// leaves every other rune as it is.
+func transliterate(name string) string {
+	var b strings.Builder
+	for _, c := range name {
+		lower := unicode.ToLower(c)
+		latin, ok := cyrillicLatin[lower]
+		if !ok {
+			b.WriteRune(c)
+			continue
+		}
+		if lower != c && latin != "" {
+			latin = strings.ToUpper(latin[:1]) + latin[1:]
+		}
+		b.WriteString(latin)
+	}
+	return b.String()
 }
 
 // NormalizeDisplayName turns a human session title into a valid mesh address.

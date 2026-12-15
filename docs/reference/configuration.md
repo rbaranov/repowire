@@ -183,6 +183,12 @@ daemon:
 - **Sessions already open.** `UserPromptSubmit` registers a session that is not
   on the mesh yet, so a session opened before the setting was turned on joins
   at its next prompt.
+- **Sessions that stay idle.** `repowire hook adopt` registers every running
+  session outside tmux that is not on the mesh yet, found by its inbox socket
+  (`/tmp/cc-socks/<pid>.sock`). An adopted session has no inbox token until
+  its own hooks run, so Claude Code applies its
+  [inbound rules](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
+  to its mail: a session that bypasses permission prompts holds it.
 - **Leaving.** `SessionEnd` retires the peer and stops its hook; a hook whose
   agent process is gone retires it too.
 - **Not covered.** Restart, kill and pane view need a pane, and the dashboard's
