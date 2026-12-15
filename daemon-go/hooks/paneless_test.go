@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -315,5 +316,75 @@ func TestPanelessReconnectUsesTheCurrentName(t *testing.T) {
 	}
 	if got := currentDisplayName("", "project"); got != "project" {
 		t.Fatalf("no peer id: %q", got)
+	}
+}
+
+func TestSocketNamesItsProcess(t *testing.T) {
+	for socket, want := range map[string]int{
+		"/tmp/cc-socks/4242.sock": 4242, "uds:/tmp/cc-socks-501/7.sock": 7,
+		"/tmp/cc-socks/session.sock": 0, "/tmp/cc-socks/42.txt": 0, "": 0, "/tmp/cc-socks/-3.sock": 0,
+	} {
+		if got := socketPID(socket); got != want {
+			t.Fatalf("socketPID(%q) = %d, want %d", socket, got, want)
+		}
+	}
+}
+
+// The adopt override names another process only together with that
+// process's own socket.
+func TestAdoptOverrideNeedsTheMatchingSocket(t *testing.T) {
+	panelessTestEnvironment(t, true)
+	t.Setenv(panelessAdoptPIDEnv, "4242")
+	if got := panelessAdoptPID(); got != 0 {
+		t.Fatalf("override honoured for a foreign socket: %d", got)
+	}
+	if panelessAgentPID() == 4242 {
+		t.Fatal("agent pid taken from an unproven override")
+	}
+	t.Setenv(claudeMessagingSocketEnv, "uds:/tmp/cc-socks/4242.sock")
+	if got := panelessAgentPID(); got != 4242 {
+		t.Fatalf("agent pid = %d, want the adopted 4242", got)
+	}
+}
+
+func TestAdoptedSessionRegistersWithoutPaneOrToken(t *testing.T) {
+	homeDir := panelessTestEnvironment(t, true)
+	t.Setenv("TMUX_PANE", "%26") // the pane `hook adopt` itself was run in
+	t.Setenv(claudeMessagingSocketEnv, "uds:/tmp/cc-socks/"+strconv.Itoa(os.Getpid())+".sock")
+	t.Setenv(claudeMessagingTokenEnv, "")
+	t.Setenv(panelessAdoptPIDEnv, strconv.Itoa(os.Getpid()))
+	record := &recordedRequests{}
+	panelessTestDaemon(t, record)
+	handleSession(map[string]any{"hook_event_name": "SessionStart", "cwd": homeDir, "source": "adopt"}, "claude-code", false)
+	body := record.find("POST /peers")
+	if body == nil {
+		t.Fatal("no registration")
+	}
+	if _, has := body["pane_id"]; has {
+		t.Fatalf("adopted session took the caller's pane: %v", body["pane_id"])
+	}
+	if intFromAny(body["agent_pid"]) != os.Getpid() {
+		t.Fatalf("agent_pid = %v", body["agent_pid"])
+	}
+	meta := ReadPaneRuntimeMetadata(panelessKey(os.Getpid()))
+	if stringValue(meta, "peer_id") != "repow-project-1" || stringValue(meta, "claude_messaging_token") != "" {
+		t.Fatalf("metadata = %v", meta)
+	}
+	// The session's own hook has the token: the registration is stale until
+	// it is redone with it.
+	t.Setenv(claudeMessagingTokenEnv, "token-1")
+	if !claudeInboxMetadataStale(meta, "claude-code") {
+		t.Fatal("a tokenless registration was not refreshed by the session's own hook")
+	}
+	meta["claude_messaging_token"] = "token-1"
+	if claudeInboxMetadataStale(meta, "claude-code") {
+		t.Fatal("a complete registration reported stale")
+	}
+}
+
+func TestAdoptEnvironmentDropsTheCallersSession(t *testing.T) {
+	got := adoptEnvironment([]string{"PATH=/bin", "TMUX=x", "TMUX_PANE=%1", claudeMessagingSocketEnv + "=a", claudeMessagingTokenEnv + "=b", "HOME=/h"})
+	if strings.Join(got, ",") != "PATH=/bin,HOME=/h" {
+		t.Fatalf("environment = %v", got)
 	}
 }
