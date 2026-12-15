@@ -149,3 +149,39 @@ func TestNoRenameTakesTheHumansName(t *testing.T) {
 }
 
 func ptrName(s string) *proto.DisplayName { n := proto.DisplayName(s); return &n }
+
+// The title is kept in memory only. After a daemon restart a peer reports it
+// again as if for the first time; it keeps its address, suffix included, even
+// while the holder of the unsuffixed name has not reconnected yet, and the
+// title is on record again for its label.
+func TestApplyNativeNameKeepsADerivedAddressWhenTheTitleIsNewToTheDaemon(t *testing.T) {
+	ctx := context.Background()
+	r, _ := newRegistry(t)
+	a := registerAt(t, r, "/work/a", proto.AgentClaudeCode)
+	b := registerAt(t, r, "/work/b", proto.AgentCodex)
+	r.ApplyNativeName(ctx, a, "Сайт: шапка")
+	if name, _ := r.ApplyNativeName(ctx, b, "Сайт: шапка"); name != "sayt-shapka-2" {
+		t.Fatalf("second holder = %q, want sayt-shapka-2", name)
+	}
+	r.mu.Lock()
+	delete(r.peers[b].peer.Metadata, nativeNameKey) // what a restart forgets
+	r.mu.Unlock()
+	if _, err := r.MarkOffline(ctx, a, false); err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := r.ApplyNativeName(ctx, b, "Сайт: шапка"); name != "sayt-shapka-2" {
+		t.Fatalf("a title new to the daemon re-derived the address to %q", name)
+	}
+	p, _ := r.GetPeer(b)
+	if got := NativeName(p); got != "Сайт: шапка" {
+		t.Fatalf("NativeName = %q, want the title as written", got)
+	}
+	if NativeName(nil) != "" || NativeName(&proto.Peer{}) != "" {
+		t.Fatal("a peer without a title reported one")
+	}
+	for name, want := range map[proto.DisplayName]bool{"fix": true, "fix-2": true, "fix-13": true, "fix-": false, "fix-2a": false, "fixed": false, "other": false} {
+		if got := derivedFrom(name, "fix"); got != want {
+			t.Errorf("derivedFrom(%q, fix) = %v, want %v", name, got, want)
+		}
+	}
+}

@@ -319,12 +319,12 @@ func RunWS() int {
 		connect := wsConnectFrame(displayName, circle, backend, cwd, daemonPaneID(paneID), source)
 		if paneless {
 			delete(connect, "pane_id")
-			// The daemon keeps a session's title only in memory; a hook that
-			// reconnects after a daemon restart reports it again, so the
-			// peer's label does not fall back to its address until the next turn.
-			if title := panelessSessionTitle(paneID); title != "" {
-				connect["native_name"] = title
-			}
+		}
+		// The daemon keeps a session's title only in memory; a hook that
+		// reconnects after a daemon restart reports it again, so the peer's
+		// label does not fall back to its address until the next turn.
+		if title := hookSessionTitle(backend, paneID, agentPID); title != "" {
+			connect["native_name"] = title
 		}
 		if target := tmuxSession(info); target != "" {
 			connect["tmux_session"] = target

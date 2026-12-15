@@ -1633,13 +1633,39 @@ func (r *Registry) ApplyNativeName(ctx context.Context, id proto.PeerID, native 
 	if ps.peer.Metadata == nil {
 		ps.peer.Metadata = map[string]any{}
 	}
+	known := ps.peer.Metadata[nativeNameKey] != nil
 	ps.peer.Metadata[nativeNameKey] = native
 	base := NormalizeDisplayName(native)
+	// The title is kept in memory only. A peer that reports it for the first
+	// time since the daemon started and already holds the name this title
+	// gives, or a suffixed one, keeps it: re-deriving here could take the
+	// unsuffixed name from a peer that has not reconnected yet.
+	if !known && derivedFrom(ps.peer.DisplayName, base) {
+		return ps.peer.DisplayName, true
+	}
 	name := base
 	for suffix := 2; !r.renameLocked(ctx, ps, name); suffix++ {
 		name = proto.DisplayName(fmt.Sprintf("%s-%d", base, suffix))
 	}
 	return name, true
+}
+
+// derivedFrom reports whether name is base or base with the -2, -3, ...
+// suffix ApplyNativeName appends past a taken name.
+func derivedFrom(name, base proto.DisplayName) bool {
+	if name == base {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(string(name), string(base)+"-")
+	if !ok || suffix == "" {
+		return false
+	}
+	for _, r := range suffix {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // renameLocked renames ps in place unless the name is reserved for the human
