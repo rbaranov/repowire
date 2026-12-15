@@ -103,6 +103,9 @@ func panelessConfigured() bool {
 // panelessAgentPID is the runtime that invoked this process: its nearest
 // ancestor that is not a shell (hooks and MCP servers may run under `sh -c`).
 func panelessAgentPID() int {
+	if pid := panelessAdoptPID(); pid > 0 {
+		return pid
+	}
 	_, commands, parents, err := processSnapshot()
 	pid := os.Getppid()
 	if err != nil {
