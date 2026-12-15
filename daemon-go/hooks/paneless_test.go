@@ -494,3 +494,80 @@ func TestHookSessionTitleComesFromTheSessionRecord(t *testing.T) {
 		}
 	}
 }
+
+func (r *recordedRequests) count(path string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, p := range r.paths {
+		if p == path {
+			n++
+		}
+	}
+	return n
+}
+
+// Claude Code can run a second conversation in the process of an open
+// session; its hooks carry the same agent pid and another session id. They
+// must leave the session's peer alone.
+func TestHooksOfAnotherConversationInTheProcessLeaveThePeerAlone(t *testing.T) {
+	homeDir := panelessTestEnvironment(t, true)
+	pid := os.Getpid()
+	t.Setenv(claudeMessagingSocketEnv, "uds:/tmp/cc-socks/"+strconv.Itoa(pid)+".sock")
+	t.Setenv(panelessAdoptPIDEnv, strconv.Itoa(pid)) // makes this test process the agent
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	if err := os.MkdirAll(filepath.Join(config, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeRecord := func(session string) {
+		body := `{"pid":` + strconv.Itoa(pid) + `,"sessionId":"` + session + `","cwd":"/work/site","name":"Main"}`
+		if err := os.WriteFile(filepath.Join(config, "sessions", strconv.Itoa(pid)+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRecord("main")
+	record := &recordedRequests{}
+	panelessTestDaemon(t, record)
+	handleSession(map[string]any{"hook_event_name": "SessionStart", "cwd": homeDir, "source": "startup", "session_id": "main"}, "claude-code", false)
+	key := panelessKey(pid)
+	if stringValue(ReadPaneRuntimeMetadata(key), "hook_session_id") != "main" {
+		t.Fatalf("not registered for the main session: %v", ReadPaneRuntimeMetadata(key))
+	}
+
+	before := record.count("POST /session/update")
+	handlePrompt(map[string]any{"hook_event_name": "UserPromptSubmit", "cwd": homeDir, "session_id": "side", "session_title": "Scheduled run"}, "claude-code")
+	handleStop(map[string]any{"hook_event_name": "Stop", "cwd": homeDir, "session_id": "side"}, "claude-code", false)
+	if got := record.count("POST /session/update"); got != before {
+		t.Fatalf("another conversation's hooks updated the peer %d times", got-before)
+	}
+	handlePrompt(map[string]any{"hook_event_name": "UserPromptSubmit", "cwd": homeDir, "session_id": "main", "session_title": "Main"}, "claude-code")
+	if got := record.count("POST /session/update"); got == before {
+		t.Fatal("the session's own prompt did not update the peer")
+	}
+
+	for _, c := range []struct {
+		name, backend, key, session string
+		want                        bool
+	}{
+		{"another conversation", "claude-code", key, "side", true},
+		{"the registered session", "claude-code", key, "main", false},
+		{"no session id", "claude-code", key, "", false},
+		{"another runtime", "codex", key, "side", false},
+		{"a key that is not registered", "claude-code", panelessKey(pid + 1), "side", false},
+	} {
+		if got := foreignSession(c.backend, c.key, c.session); got != c.want {
+			t.Errorf("%s: foreignSession = %v, want %v", c.name, got, c.want)
+		}
+	}
+	writeRecord("side") // the session itself moved on (/clear, resume)
+	if foreignSession("claude-code", key, "side") {
+		t.Error("a session that moved on to a new id was taken for another conversation")
+	}
+	if err := os.Remove(filepath.Join(config, "sessions", strconv.Itoa(pid)+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if foreignSession("claude-code", key, "side") {
+		t.Error("without a session record nothing can be called foreign")
+	}
+}

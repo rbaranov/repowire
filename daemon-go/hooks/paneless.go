@@ -231,3 +231,37 @@ func hookSessionTitle(backend, key string, agentPID int) string {
 	}
 	return claudeSessionRecord(pid).Name
 }
+
+// foreignSession reports whether a hook event with sessionID comes from a
+// conversation other than the one key is registered for. Claude Code can run
+// a second conversation inside the process of an open session (the desktop
+// app runs a scheduled task that way): its hooks have the same agent pid and
+// so the same key, but another session id. Such an event must not touch the
+// peer: it would rename it after the other conversation's title, record that
+// conversation's turns as its own and, on SessionEnd, take it off the mesh.
+//
+// The process's own conversation is the one in its session record. An event
+// is foreign only when the key is registered for a different session id and
+// the record names a session other than the event's; a session that moved on
+// (/clear, resume) has the event's id in its record and is not foreign.
+// Without a record, or before the key is registered, nothing is foreign.
+func foreignSession(backend, key, sessionID string) bool {
+	if backend != "claude-code" || key == "" || sessionID == "" {
+		return false
+	}
+	meta := ReadPaneRuntimeMetadata(key)
+	known := stringValue(meta, "hook_session_id")
+	if known == "" || known == sessionID {
+		return false
+	}
+	pid := panelessKeyPID(key)
+	if pid <= 0 {
+		pid = intFromAny(meta["agent_pid"])
+	}
+	if pid <= 0 {
+		return false
+	}
+	main := claudeSessionRecord(pid).SessionID
+	return main != "" && main != sessionID
+}
+

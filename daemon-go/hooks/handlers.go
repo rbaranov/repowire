@@ -98,6 +98,12 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 		}
 		return hookAgentPID(info.PaneID)
 	}
+	// A session that says it moved on (/clear, resume, compact) is believed
+	// even before its record shows the new id.
+	movedOn := map[string]bool{"clear": true, "resume": true, "compact": true}[stringValue(raw, "source")]
+	if panelessAdoptPID() == 0 && !movedOn && foreignSession(backend, key, payload.SessionID) {
+		return 0 // another conversation in this session's process
+	}
 	if payload.Event == "SessionEnd" || stringValue(raw, "hook_event_name") == "SessionEnd" {
 		if stringValue(raw, "reason") != "clear" {
 			meta := ReadPaneRuntimeMetadata(key)
@@ -331,6 +337,9 @@ func runStop(backend string, remindersOnly bool) int {
 	}
 	payload := Normalize(raw, backend)
 	paneID := hookKey(backend, payload.CWD)
+	if foreignSession(backend, paneID, payload.SessionID) {
+		return 0 // another conversation in this session's process
+	}
 	paneless := isPanelessKey(paneID)
 	if paneID != "" {
 		_ = os.Remove(streamerPIDPath(paneID))
@@ -404,6 +413,9 @@ func handlePrompt(raw map[string]any, backend string) int {
 		return 0
 	}
 	pane := hookKey(backend, payload.CWD)
+	if foreignSession(backend, pane, payload.SessionID) {
+		return 0 // another conversation in this session's process
+	}
 	paneless := isPanelessKey(pane)
 	updated := pane != "" && updateKeyStatus(pane, "busy", "working", payload.Model, nativeFields(payload.SessionTitle, ""))
 	staleInbox := backend == "claude-code" && pane != "" && claudeInboxMetadataStale(ReadPaneRuntimeMetadata(pane), backend)
@@ -442,7 +454,7 @@ func runNotification() int {
 		return 0
 	}
 	if stringValue(raw, "hook_event_name") == "Notification" && stringValue(raw, "notification_type") == "idle_prompt" {
-		if pane := hookKey("claude-code", stringValue(raw, "cwd")); pane != "" && !updateKeyStatus(pane, "online", "awaiting_input", "", nil) {
+		if pane := hookKey("claude-code", stringValue(raw, "cwd")); pane != "" && !foreignSession("claude-code", pane, stringValue(raw, "session_id")) && !updateKeyStatus(pane, "online", "awaiting_input", "", nil) {
 			errf("notification: failed to update status for pane %s", pane)
 		}
 	}
