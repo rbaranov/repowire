@@ -107,6 +107,9 @@ type DaemonConfig struct {
 	// PanelessCircle is the circle of every such session; empty derives one
 	// from the project path, as Pi and OpenCode do outside tmux.
 	PanelessCircle string `yaml:"paneless_circle"`
+	// PanelessPaths limits those sessions to projects under these roots; empty
+	// admits a session in any directory.
+	PanelessPaths []string `yaml:"paneless_paths"`
 	// MessageDelivery is the delivery mode (push or pull) of every agent peer
 	// that has not chosen one with set_message_delivery.
 	MessageDelivery    string                   `yaml:"message_delivery"`
@@ -663,6 +666,9 @@ func applyEnv(cfg *Config) {
 	setBoolEnv(&cfg.Daemon.PanelessClaude, "REPOWIRE_DAEMON__PANELESS_CLAUDE")
 	if value := os.Getenv("REPOWIRE_DAEMON__PANELESS_CIRCLE"); value != "" {
 		cfg.Daemon.PanelessCircle = value
+	}
+	if value := os.Getenv("REPOWIRE_DAEMON__PANELESS_PATHS"); value != "" {
+		cfg.Daemon.PanelessPaths = SplitCSV(value)
 	}
 	if value := os.Getenv("REPOWIRE_DAEMON__CIRCLE_BOUNDARY"); value != "" {
 		cfg.Daemon.CircleBoundary = proto.CircleBoundary(value)

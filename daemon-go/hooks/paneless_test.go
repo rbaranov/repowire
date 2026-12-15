@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -207,5 +208,82 @@ func TestPanelessKeyIsNeverAPaneID(t *testing.T) {
 	}
 	if isPanelessKey("%7") || !isPanelessKey("pid-42") || panelessKeyPID("pid-42") != 42 || panelessKey(0) != "" {
 		t.Fatal("key helpers")
+	}
+}
+
+func TestPanelessPathsAdmitOnlyListedProjects(t *testing.T) {
+	homeDir := panelessTestEnvironment(t, true)
+	inside, outside := filepath.Join(homeDir, "work", "app"), filepath.Join(homeDir, "workshop")
+	for _, dir := range []string{inside, outside} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("REPOWIRE_DAEMON__PANELESS_PATHS", filepath.Join(homeDir, "work")+",~/other")
+	if !panelessAdmits(inside) || !panelessAdmits(filepath.Join(homeDir, "work")) {
+		t.Fatal("a listed project was refused")
+	}
+	if panelessAdmits(outside) || panelessAdmits(homeDir) {
+		t.Fatal("a directory outside the listed roots was admitted")
+	}
+	record := &recordedRequests{}
+	panelessTestDaemon(t, record)
+	handleSession(map[string]any{"hook_event_name": "SessionStart", "session_id": "s1", "cwd": outside}, "claude-code", false)
+	if body := record.find("POST /peers"); body != nil {
+		t.Fatalf("registered a session outside daemon.paneless_paths: %v", body)
+	}
+	handleSession(map[string]any{"hook_event_name": "SessionStart", "session_id": "s1", "cwd": inside}, "claude-code", false)
+	if record.find("POST /peers") == nil {
+		t.Fatal("a session under daemon.paneless_paths did not register")
+	}
+}
+
+// /clear, resume and compact start a new session in the same process: the
+// peer keeps its identity through the certificate its first registration got.
+func TestSecondSessionStartInOneProcessKeepsThePeer(t *testing.T) {
+	homeDir := panelessTestEnvironment(t, true)
+	var mu sync.Mutex
+	var registrations []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch {
+		case r.URL.Path == "/peers" && r.Method == http.MethodPost:
+			mu.Lock()
+			registrations = append(registrations, body)
+			mu.Unlock()
+			peerID := firstNonempty(stringValue(body, "peer_id"), "repow-project-1")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"peer_id": peerID, "display_name": "project",
+				"birth_certificate": map[string]any{"nonce": "nonce-1", "peer_id": peerID},
+			})
+		case r.URL.Path == "/peers/identity/validate":
+			cert, _ := body["birth_certificate"].(map[string]any)
+			if stringValue(cert, "nonce") != "nonce-1" || body["pane_id"] != nil {
+				http.Error(w, "bad proof", http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer": map[string]any{"peer_id": "repow-project-1", "role": "agent"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	configureHookTestDaemon(t, server.URL)
+	handleSession(map[string]any{"hook_event_name": "SessionStart", "session_id": "s1", "cwd": homeDir}, "claude-code", false)
+	handleSession(map[string]any{"hook_event_name": "SessionStart", "session_id": "s2", "cwd": homeDir, "source": "clear"}, "claude-code", false)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(registrations) != 2 {
+		t.Fatalf("registrations = %d, want 2", len(registrations))
+	}
+	if _, claimed := registrations[0]["peer_id"]; claimed {
+		t.Fatalf("first registration claimed an identity: %v", registrations[0]["peer_id"])
+	}
+	if registrations[1]["peer_id"] != "repow-project-1" {
+		t.Fatalf("second session lost the peer: %v", registrations[1]["peer_id"])
+	}
+	if got := keyPeerID(panelessKey(panelessAgentPID())); got != "repow-project-1" {
+		t.Fatalf("keyPeerID = %q", got)
 	}
 }

@@ -50,8 +50,48 @@ func daemonPaneID(key string) string {
 
 // panelessEnabled reports whether a session with no pane may join the mesh.
 // It needs the native inbox: without the socket no message could reach it.
-func panelessEnabled(backend string) bool {
-	return backend == "claude-code" && claudeMessagingSocket() != "" && panelessConfigured()
+func panelessEnabled(backend, cwd string) bool {
+	return backend == "claude-code" && claudeMessagingSocket() != "" && panelessConfigured() && panelessAdmits(cwd)
+}
+
+// panelessAdmits reports whether a session in cwd may join: any directory
+// when daemon.paneless_paths is empty, else only one under a listed root.
+func panelessAdmits(cwd string) bool {
+	cfg, err := config.Load()
+	if err != nil {
+		return false
+	}
+	if len(cfg.Daemon.PanelessPaths) == 0 {
+		return true
+	}
+	dir := resolvedPath(cwd)
+	for _, root := range cfg.Daemon.PanelessPaths {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		if root == "~" || strings.HasPrefix(root, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				root = filepath.Join(home, strings.TrimPrefix(root, "~"))
+			}
+		}
+		root = resolvedPath(root)
+		if dir == root || strings.HasPrefix(dir, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvedPath(path string) string {
+	resolved, err := filepath.Abs(path)
+	if err != nil {
+		resolved = path
+	}
+	if real, err := filepath.EvalSymlinks(resolved); err == nil {
+		resolved = real
+	}
+	return resolved
 }
 
 func panelessConfigured() bool {
@@ -79,14 +119,20 @@ func panelessAgentPID() int {
 // hookKey names this hook's local state: its tmux pane, or, outside tmux
 // with paneless sessions enabled, its agent process. "" means the session
 // stays off the mesh, as it always did outside tmux.
-func hookKey(backend string) string {
+func hookKey(backend, cwd string) string {
 	if pane := getPaneID(); pane != "" {
 		return pane
 	}
-	if !panelessEnabled(backend) {
+	if backend != "claude-code" || !panelessConfigured() {
 		return ""
 	}
-	return panelessKey(panelessAgentPID())
+	key := panelessKey(panelessAgentPID())
+	// A session already on the mesh keeps its key wherever it has moved to;
+	// one that is not may join only from an admitted directory.
+	if keyPeerID(key) != "" || panelessEnabled(backend, firstNonempty(cwd, mustGetwd())) {
+		return key
+	}
+	return ""
 }
 
 // panelessCircle is the circle of a paneless session in cwd: the configured
@@ -100,14 +146,7 @@ func panelessCircle(cwd string) string {
 }
 
 func projectCircle(cwd string) string {
-	resolved, err := filepath.Abs(cwd)
-	if err != nil {
-		resolved = cwd
-	}
-	if real, err := filepath.EvalSymlinks(resolved); err == nil {
-		resolved = real
-	}
-	sum := sha256.Sum256([]byte(resolved))
+	sum := sha256.Sum256([]byte(resolvedPath(cwd)))
 	return "project-" + hex.EncodeToString(sum[:])[:12]
 }
 

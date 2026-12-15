@@ -165,7 +165,13 @@ stays off the mesh.
 daemon:
   paneless_claude: true
   paneless_circle: ""   # optional: one circle for every such session
+  paneless_paths: []    # optional: only sessions under these roots
 ```
+
+- **Which sessions.** Every Claude Code process with an inbox runs the hooks,
+  scripted `claude -p` runs included. `paneless_paths` limits registration to
+  sessions whose directory is under one of the listed roots (`~` is expanded);
+  empty admits any directory. A session already on the mesh stays on it.
 
 - **Circle.** `paneless_circle` when set, else the project-derived circle Pi
   and OpenCode use outside tmux (`project-` plus 12 hex digits of the SHA-256 of
@@ -182,9 +188,10 @@ daemon:
 - **Not covered.** Restart, kill and pane view need a pane, and the dashboard's
   live work tree is not streamed for these sessions.
 
-Hooks read the setting on each run, so no daemon restart is needed. Both keys
-have environment overrides: `REPOWIRE_DAEMON__PANELESS_CLAUDE` and
-`REPOWIRE_DAEMON__PANELESS_CIRCLE`.
+Hooks read the setting on each run, so no daemon restart is needed. The keys
+have environment overrides: `REPOWIRE_DAEMON__PANELESS_CLAUDE`,
+`REPOWIRE_DAEMON__PANELESS_CIRCLE` and `REPOWIRE_DAEMON__PANELESS_PATHS`
+(comma-separated).
 
 ## `daemon.message_delivery`
 

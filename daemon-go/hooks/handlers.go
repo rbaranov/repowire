@@ -81,7 +81,7 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	// key names the local hook state: the pane, or the agent process of a
 	// session outside tmux when daemon.paneless_claude is on.
 	key, paneless := info.PaneID, false
-	if key == "" && panelessEnabled(backend) {
+	if key == "" && panelessEnabled(backend, cwd) {
 		key = panelessKey(panelessAgentPID())
 		paneless = key != ""
 	}
@@ -318,7 +318,7 @@ func runStop(backend string, remindersOnly bool) int {
 		return 0
 	}
 	payload := Normalize(raw, backend)
-	paneID := hookKey(backend)
+	paneID := hookKey(backend, payload.CWD)
 	paneless := isPanelessKey(paneID)
 	if paneID != "" {
 		_ = os.Remove(streamerPIDPath(paneID))
@@ -391,7 +391,7 @@ func handlePrompt(raw map[string]any, backend string) int {
 	if payload.Event != "UserPromptSubmit" {
 		return 0
 	}
-	pane := hookKey(backend)
+	pane := hookKey(backend, payload.CWD)
 	paneless := isPanelessKey(pane)
 	updated := pane != "" && updateKeyStatus(pane, "busy", "working", payload.Model, nativeFields(payload.SessionTitle, ""))
 	staleInbox := backend == "claude-code" && pane != "" && claudeInboxMetadataStale(ReadPaneRuntimeMetadata(pane), backend)
@@ -430,7 +430,7 @@ func runNotification() int {
 		return 0
 	}
 	if stringValue(raw, "hook_event_name") == "Notification" && stringValue(raw, "notification_type") == "idle_prompt" {
-		if pane := hookKey("claude-code"); pane != "" && !updateKeyStatus(pane, "online", "awaiting_input", "", nil) {
+		if pane := hookKey("claude-code", stringValue(raw, "cwd")); pane != "" && !updateKeyStatus(pane, "online", "awaiting_input", "", nil) {
 			errf("notification: failed to update status for pane %s", pane)
 		}
 	}
