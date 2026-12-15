@@ -67,3 +67,23 @@ func TestRenderPeersShowsRoleInteractively(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderPeersShowsTheSessionTitleUnderItsAddress(t *testing.T) {
+	result := map[string]any{"peers": []any{
+		map[string]any{"peer_id": "repow-1-a", "display_name": "sayt-novaya-shapka", "label": "Сайт: новая шапка", "status": "online", "backend": "claude-code", "circle": "1"},
+		map[string]any{"peer_id": "repow-1-b", "display_name": "repowire-5c", "label": "Repowire 5c", "status": "online", "backend": "claude-code", "circle": "1"},
+	}}
+	var piped bytes.Buffer
+	renderPeers(&piped, result, 0)
+	lines := strings.Split(strings.TrimSuffix(piped.String(), "\n"), "\n")
+	if !strings.HasSuffix(lines[0], "\tparent_peer_id\tlabel") || !strings.HasSuffix(lines[1], "\tСайт: новая шапка") {
+		t.Fatalf("TSV lacks the label column: %q", piped.String())
+	}
+	for _, width := range []int{48, 100, 140} {
+		var out bytes.Buffer
+		renderPeers(&out, result, width)
+		if got := strings.Count(out.String(), "└ "); got != 1 || !strings.Contains(out.String(), "  └ Сайт: новая шапка\n") {
+			t.Fatalf("width %d: want the title once, under its own peer: %q", width, out.String())
+		}
+	}
+}

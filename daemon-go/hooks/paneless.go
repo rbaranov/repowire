@@ -213,3 +213,21 @@ func currentDisplayName(peerID, fallback string) string {
 	}
 	return firstNonempty(stringValue(peer, "display_name"), fallback)
 }
+
+// hookSessionTitle is the current title of the Claude Code session a hook
+// serves, read from the session's own record: by the pid in a pane-less key,
+// else by the agent pid watched in the pane. "" for another runtime, an
+// unknown pid or a session without a title.
+func hookSessionTitle(backend, key string, agentPID int) string {
+	if backend != "claude-code" {
+		return ""
+	}
+	pid := agentPID
+	if isPanelessKey(key) {
+		pid, _ = strconv.Atoi(strings.TrimPrefix(key, panelessKeyPrefix))
+	}
+	if pid <= 0 {
+		return ""
+	}
+	return claudeSessionRecord(pid).Name
+}

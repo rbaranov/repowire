@@ -466,3 +466,31 @@ func TestRetireStaleHookDropsTheState(t *testing.T) {
 		t.Fatal("pid file kept")
 	}
 }
+
+func TestHookSessionTitleComesFromTheSessionRecord(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sessions", "4242.json"), []byte(`{"pid":4242,"sessionId":"s-1","cwd":"/work/site","name":"Сайт: новая шапка"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		backend, key string
+		agentPID     int
+		want         string
+	}{
+		{"claude-code", panelessKey(4242), 0, "Сайт: новая шапка"},
+		{"claude-code", panelessKey(4242), 7, "Сайт: новая шапка"}, // the key's pid wins
+		{"claude-code", "%7", 4242, "Сайт: новая шапка"},           // a tmux pane: by the agent pid
+		{"claude-code", "%7", 4343, ""},                            // no record
+		{"claude-code", "%7", 0, ""},
+		{"claude-code", "pid-x", 0, ""},
+		{"codex", "%7", 4242, ""}, // Codex reports its own thread name
+	} {
+		if got := hookSessionTitle(c.backend, c.key, c.agentPID); got != c.want {
+			t.Errorf("hookSessionTitle(%q, %q, %d) = %q, want %q", c.backend, c.key, c.agentPID, got, c.want)
+		}
+	}
+}
