@@ -622,3 +622,31 @@ func TestLegacyRelayURLBecomesTheRelayHost(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadPanelessClaudeFromYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("REPOWIRE_CONFIG", path)
+	if cfg, err := Load(); err != nil || cfg.Daemon.PanelessClaude || len(cfg.Daemon.PanelessPaths) != 0 {
+		t.Fatalf("defaults: %+v, %v", cfg.Daemon, err)
+	}
+	if err := os.WriteFile(path, []byte(`
+daemon:
+  paneless_claude: true
+  paneless_circle: desk
+  paneless_paths:
+    - /tmp/work
+    - ~/Sources
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Daemon.PanelessClaude || cfg.Daemon.PanelessCircle != "desk" {
+		t.Fatalf("daemon = %+v", cfg.Daemon)
+	}
+	if len(cfg.Daemon.PanelessPaths) != 2 || cfg.Daemon.PanelessPaths[1] != "~/Sources" {
+		t.Fatalf("paneless_paths = %v", cfg.Daemon.PanelessPaths)
+	}
+}

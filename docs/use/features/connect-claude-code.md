@@ -105,6 +105,10 @@ Shows whether Claude Code is detected, whether hooks are installed, and whether 
 
 To confirm hooks fire, open a new Claude Code session in tmux and watch `repowire peers list`. The peer should appear within a few seconds of the first prompt.
 
+A session outside tmux (the desktop app, a plain terminal) stays off the mesh
+unless [`daemon.paneless_claude`](../../reference/configuration.md#daemonpaneless_claude)
+is on.
+
 ## Troubleshooting
 
 - Hooks not firing → [Hooks not firing](../../troubleshooting/hooks.md).
