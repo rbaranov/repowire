@@ -401,3 +401,68 @@ func TestAdoptLeavesTmuxSessionsToTheirPanes(t *testing.T) {
 		t.Fatal("no tmux: nothing is in a pane")
 	}
 }
+
+func TestAdoptReadsClaudeCodesSessionRecord(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, "sessions", name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("4242.json", `{"pid":4242,"sessionId":"s-1","cwd":"/work/site","name":"  Сайт: новая шапка "}`)
+	write("4343.json", `{"pid":9999,"sessionId":"s-2","cwd":"/work/other","name":"someone else"}`)
+	write("4444.json", `not json`)
+	got := claudeSessionRecord(4242)
+	if got.SessionID != "s-1" || got.CWD != "/work/site" || got.Name != "Сайт: новая шапка" {
+		t.Fatalf("record = %+v", got)
+	}
+	for _, pid := range []int{4343, 4444, 4545} {
+		if got := claudeSessionRecord(pid); got != (claudeSession{}) {
+			t.Fatalf("record for %d = %+v, want none", pid, got)
+		}
+	}
+}
+
+func TestPeerOnlineAsksTheDaemon(t *testing.T) {
+	panelessTestEnvironment(t, true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/peers/repow-on":
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-on", "status": "busy"})
+		case "/peers/repow-off":
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-off", "status": "offline"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	configureHookTestDaemon(t, server.URL)
+	if !peerOnline("repow-on") {
+		t.Fatal("a busy peer is on the mesh")
+	}
+	if peerOnline("repow-off") || peerOnline("repow-gone") {
+		t.Fatal("an offline or unknown peer counted as present")
+	}
+}
+
+func TestRetireStaleHookDropsTheState(t *testing.T) {
+	panelessTestEnvironment(t, true)
+	key := panelessKey(4242)
+	if err := writeMetadata(key, map[string]any{"peer_id": "repow-project-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wsHookPath(key, ".pid"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	retireStaleHook(key) // the pid file names this test, not a ws-hook: it must survive
+	if len(ReadPaneRuntimeMetadata(key)) != 0 {
+		t.Fatal("state kept")
+	}
+	if _, err := os.Stat(wsHookPath(key, ".pid")); !os.IsNotExist(err) {
+		t.Fatal("pid file kept")
+	}
+}
