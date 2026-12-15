@@ -466,3 +466,25 @@ func TestRetireStaleHookDropsTheState(t *testing.T) {
 		t.Fatal("pid file kept")
 	}
 }
+
+func TestPanelessSessionTitleComesFromTheSessionRecord(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sessions", "4242.json"), []byte(`{"pid":4242,"sessionId":"s-1","cwd":"/work/site","name":"Сайт: новая шапка"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		panelessKey(4242): "Сайт: новая шапка",
+		panelessKey(4343): "", // no record
+		"%7":              "", // a tmux pane is not read from session records
+		"pid-x":           "",
+	} {
+		if got := panelessSessionTitle(key); got != want {
+			t.Errorf("panelessSessionTitle(%q) = %q, want %q", key, got, want)
+		}
+	}
+}
+

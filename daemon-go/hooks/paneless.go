@@ -213,3 +213,17 @@ func currentDisplayName(peerID, fallback string) string {
 	}
 	return firstNonempty(stringValue(peer, "display_name"), fallback)
 }
+
+// panelessSessionTitle is the current title of the Claude Code session a
+// pane-less key stands for, read from the session's own record, or "" when
+// the key is not pane-less or the session has no title.
+func panelessSessionTitle(key string) string {
+	if !isPanelessKey(key) {
+		return ""
+	}
+	pid, err := strconv.Atoi(strings.TrimPrefix(key, panelessKeyPrefix))
+	if err != nil || pid <= 0 {
+		return ""
+	}
+	return claudeSessionRecord(pid).Name
+}
