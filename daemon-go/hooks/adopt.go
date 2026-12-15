@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // panelessAdoptPIDEnv names the agent process a SessionStart is run for by
@@ -103,16 +105,32 @@ func RunAdopt() int {
 			continue
 		}
 		key := panelessKey(pid)
-		if peerID := keyPeerID(key); peerID != "" && pidFileAlive(wsHookPath(key, ".pid")) {
-			present++
-			continue
+		record := claudeSessionRecord(pid)
+		if peerID := keyPeerID(key); peerID != "" {
+			if pidFileAlive(wsHookPath(key, ".pid")) && peerOnline(peerID) {
+				// On the mesh already; give it the name its session has now.
+				if record.Name != "" {
+					daemonPost("/session/update", map[string]any{"peer_name": peerID, "native_name": record.Name})
+				}
+				present++
+				continue
+			}
+			// The hook kept state the daemon no longer honours: start over.
+			retireStaleHook(key)
 		}
-		cwd := processCWD(pid)
+		cwd := firstNonempty(record.CWD, processCWD(pid))
 		if cwd == "" || !panelessAdmits(cwd) {
 			skipped++
 			continue
 		}
-		input, _ := json.Marshal(map[string]any{"hook_event_name": "SessionStart", "cwd": cwd, "source": "adopt"})
+		event := map[string]any{"hook_event_name": "SessionStart", "cwd": cwd, "source": "adopt"}
+		if record.SessionID != "" {
+			event["session_id"] = record.SessionID
+		}
+		if record.Name != "" {
+			event["session_title"] = record.Name
+		}
+		input, _ := json.Marshal(event)
 		cmd := exec.Command(executable, "hook", "session")
 		cmd.Dir = cwd
 		cmd.Stdin = bytes.NewReader(input)
@@ -186,4 +204,62 @@ func descendsFrom(pid int, parents map[int]int, roots map[int]bool) bool {
 		pid = parent
 	}
 	return false
+}
+
+// claudeSession is what Claude Code records about a running session in
+// <config dir>/sessions/<pid>.json.
+type claudeSession struct {
+	PID       int    `json:"pid"`
+	SessionID string `json:"sessionId"`
+	CWD       string `json:"cwd"`
+	Name      string `json:"name"`
+}
+
+// claudeSessionRecord reads Claude Code's own record of the session running
+// as pid: its folder, id and the name the user sees. Empty when there is
+// none or it belongs to another process.
+func claudeSessionRecord(pid int) claudeSession {
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return claudeSession{}
+		}
+		dir = filepath.Join(home, ".claude")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "sessions", strconv.Itoa(pid)+".json"))
+	if err != nil {
+		return claudeSession{}
+	}
+	var record claudeSession
+	if json.Unmarshal(raw, &record) != nil || record.PID != pid {
+		return claudeSession{}
+	}
+	record.Name = strings.TrimSpace(record.Name)
+	return record
+}
+
+// peerOnline reports whether the daemon holds peerID and does not count it
+// offline. Local hook state alone does not prove a session is on the mesh.
+func peerOnline(peerID string) bool {
+	peer := daemonGet("/peers/" + url.PathEscape(peerID))
+	if nested, ok := peer["peer"].(map[string]any); ok {
+		peer = nested
+	}
+	return stringValue(peer, "peer_id") == peerID && stringValue(peer, "status") != "offline"
+}
+
+// retireStaleHook stops the ws-hook recorded for key, if that process still
+// is one, and drops the key's state so the session registers afresh.
+func retireStaleHook(key string) {
+	if raw, err := os.ReadFile(wsHookPath(key, ".pid")); err == nil {
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 1 && pidAlive(pid) {
+			if out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "command=").Output(); err == nil && strings.Contains(string(out), "ws-hook") {
+				if process, err := os.FindProcess(pid); err == nil {
+					_ = process.Signal(syscall.SIGTERM)
+				}
+			}
+		}
+	}
+	ClearPaneRuntimeState(key)
 }

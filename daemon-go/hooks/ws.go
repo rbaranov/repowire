@@ -267,7 +267,7 @@ func RunWS() int {
 			}
 		}
 	}
-	unsafeStrikes, failures, goneStrikes := 0, 0, 0
+	unsafeStrikes, failures, goneStrikes, identityRefusals := 0, 0, 0, 0
 	for {
 		// A gone pane ends the hook whatever is known of its agent (#553):
 		// with an unknown (0) or recycled live agent pid, the check below
@@ -372,11 +372,22 @@ func RunWS() int {
 		if stringValue(response, "type") != "connected" {
 			_ = conn.CloseNow()
 			cancel()
+			if paneless && strings.HasPrefix(stringValue(response, "error"), "Pane-less WebSocket") {
+				// The daemon does not know this peer as the hook does, and
+				// asking again changes nothing. Drop the state, so that the
+				// session's next hook or `hook adopt` registers it afresh.
+				if identityRefusals++; identityRefusals >= 3 {
+					fmt.Fprintf(os.Stderr, "ws-hook: %s: the daemon no longer holds this identity: %s; exiting\n", paneID, stringValue(response, "error"))
+					ClearPaneRuntimeState(paneID)
+					return 0
+				}
+			}
 			failures++
 			time.Sleep(backoff(failures))
 			continue
 		}
 		failures = 0
+		identityRefusals = 0
 		lastPeerID = stringValue(response, "session_id")
 		peerID, displayName = confirmedIdentity(peerID, displayName, response)
 		meta := ReadPaneRuntimeMetadata(paneID)
