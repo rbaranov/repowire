@@ -38,6 +38,8 @@ type Hub struct {
 	paneProof paneProof
 
 	reg *peer.Registry
+	// sections: where each session is filed in its runtime's own UI (sections.go).
+	sections SectionSource
 	// grants: a human's "Allow <Tool> for this session" (approval_grants.go).
 	grants    service.ApprovalGrants
 	transport *service.WebSocketTransport

@@ -104,6 +104,11 @@ type DaemonConfig struct {
 	// PanelessClaude lets a Claude Code session outside tmux (the desktop app,
 	// a plain terminal) join the mesh through its native inbox. Off by default.
 	PanelessClaude bool `yaml:"paneless_claude"`
+	// ClaudeAppSections adds to each Claude Code peer the section its session
+	// is filed in in the Claude desktop app's sidebar (read from the app's
+	// preferences, never written), so surfaces can group as the person
+	// already does. Off by default.
+	ClaudeAppSections bool `yaml:"claude_app_sections"`
 	// PanelessCircle is the circle of every such session; empty derives one
 	// from the project path, as Pi and OpenCode do outside tmux.
 	PanelessCircle string `yaml:"paneless_circle"`
@@ -664,6 +669,7 @@ func applyEnv(cfg *Config) {
 	setFloatEnv(&cfg.Retention.RecordsDays, "REPOWIRE_RETENTION__RECORDS_DAYS")
 	setIntEnv(&cfg.Retention.Copies, "REPOWIRE_RETENTION__COPIES")
 	setBoolEnv(&cfg.Daemon.PanelessClaude, "REPOWIRE_DAEMON__PANELESS_CLAUDE")
+	setBoolEnv(&cfg.Daemon.ClaudeAppSections, "REPOWIRE_DAEMON__CLAUDE_APP_SECTIONS")
 	if value := os.Getenv("REPOWIRE_DAEMON__PANELESS_CIRCLE"); value != "" {
 		cfg.Daemon.PanelessCircle = value
 	}

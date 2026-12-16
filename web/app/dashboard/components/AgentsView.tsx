@@ -63,7 +63,36 @@ export interface AgentSection {
   localOnly?: boolean;
 }
 
-export type GroupBy = "circle" | "machine";
+export type GroupBy = "circle" | "machine" | "section";
+
+/** A circle derived from a project path reads as that folder's name. */
+function folderTitle(key: string, peers: Peer[]): string {
+  if (!/^project-[0-9a-f]{12}$/.test(key)) return circleTitle(key);
+  const folders = new Set(peers.map((p) => p.path.replace(/\/+$/, "").split("/").pop() ?? "").filter(Boolean));
+  return folders.size === 1 ? [...folders][0] : circleTitle(key);
+}
+
+const UNFILED_KEY = "section:";
+
+/** The person's own sections in their order, then everyone not filed in one. */
+function bySection(rest: Peer[]): AgentSection[] {
+  const groups = new Map<string, { title: string; order: number; peers: Peer[] }>();
+  const unfiled: Peer[] = [];
+  for (const p of rest) {
+    if (!p.section) {
+      unfiled.push(p);
+      continue;
+    }
+    const group = groups.get(p.section.id) ?? { title: p.section.name, order: p.section.order, peers: [] };
+    group.peers.push(p);
+    groups.set(p.section.id, group);
+  }
+  const sections: AgentSection[] = [...groups.entries()]
+    .sort(([, a], [, b]) => a.order - b.order || a.title.localeCompare(b.title))
+    .map(([id, g]) => ({ key: `section:${id}`, title: g.title, peers: g.peers.sort(byRank), collapsible: true }));
+  if (unfiled.length > 0) sections.push({ key: UNFILED_KEY, title: "Not filed", peers: unfiled.sort(byRank), collapsible: true });
+  return sections;
+}
 
 /** Where an agent runs, as a machine id: the machine its row was read from,
  *  else the one answering (selfId; "" when /machines is missing: none). Never
@@ -85,14 +114,19 @@ export function machinesOf(peers: Peer[], selfId = ""): string[] {
 export function agentSections(peers: Peer[], by: GroupBy = "circle", selfId = ""): AgentSection[] {
   const orchestrators = peers.filter((p) => p.role === "orchestrator").sort(byRank);
   const rest = peers.filter((p) => p.role !== "orchestrator");
+  if (by === "section") {
+    const pinned: AgentSection[] =
+      orchestrators.length > 0 ? [{ key: "orchestrator", title: "Orchestrator", peers: orchestrators, collapsible: false }] : [];
+    return [...pinned, ...bySection(rest)];
+  }
   const keyOf = (p: Peer) => (by === "machine" ? machineOf(p, selfId) || "unknown" : p.circle || "default");
-  const titleOf = (key: string) => (by === "machine" ? key : circleTitle(key));
   const groups = new Map<string, Peer[]>();
   for (const p of rest) {
     const list = groups.get(keyOf(p)) ?? [];
     list.push(p);
     groups.set(keyOf(p), list);
   }
+  const titleOf = (key: string) => (by === "machine" ? key : folderTitle(key, groups.get(key) ?? []));
   const sections: AgentSection[] = [];
   if (orchestrators.length > 0) sections.push({ key: "orchestrator", title: "Orchestrator", peers: orchestrators, collapsible: false });
   const keys = [...groups.keys()].sort((a, b) => titleOf(a).localeCompare(titleOf(b), undefined, { numeric: true }));
@@ -150,7 +184,9 @@ export function AgentsView({
   onBroadcast: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // Sessions not filed in any section start folded: the filed ones are what
+  // the person keeps in view.
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set([UNFILED_KEY]));
   const [groupChoice, setGroupChoice] = useState<GroupBy>(readGroupBy);
   const pickGroup = (next: GroupBy) => {
     setGroupChoice(next);
@@ -213,7 +249,10 @@ export function AgentsView({
   }, [peers, query, selfId]);
   // Machines matter only once there are several: one machine shows as before.
   const multiMachine = machinesOf(peers, selfId).length > 1;
-  const groupBy: GroupBy = multiMachine ? groupChoice : "circle";
+  // Sessions the person has filed in their runtime's own sections read in
+  // those sections; grouping by machine stays a choice once there are several.
+  const filed = peers.some((p) => p.section);
+  const groupBy: GroupBy = multiMachine && groupChoice === "machine" ? "machine" : filed ? "section" : "circle";
   const sections = agentSections(shown, groupBy, selfId);
 
   const toggle = (key: string) =>
@@ -255,11 +294,11 @@ export function AgentsView({
               <button
                 key={g}
                 role="radio"
-                aria-checked={groupBy === g}
+                aria-checked={(groupBy === "machine") === (g === "machine")}
                 onClick={() => pickGroup(g)}
-                className={cn("px-2.5 py-1", groupBy === g ? "bg-surface-container-high text-on-surface" : "text-outline hover:text-on-surface")}
+                className={cn("px-2.5 py-1", (groupBy === "machine") === (g === "machine") ? "bg-surface-container-high text-on-surface" : "text-outline hover:text-on-surface")}
               >
-                By {g}
+                By {g === "circle" && filed ? "section" : g}
               </button>
             ))}
           </div>

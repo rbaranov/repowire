@@ -55,6 +55,42 @@ describe("agentSections", () => {
   });
 });
 
+describe("agentSections by the person's own sections", () => {
+  const NEXT = { id: "s-next", name: "Next", order: 2 };
+  const WAITING = { id: "s-wait", name: "Waiting", order: 3 };
+
+  it("follows the sections' order, then everyone not filed, the orchestrator still on top", () => {
+    const sections = agentSections(
+      [peer({ name: "loose" }), peer({ name: "w", section: WAITING }), ORCH, peer({ name: "n2", section: NEXT }), peer({ name: "n1", section: NEXT, turn_state: "working" })],
+      "section",
+    );
+    expect(sections.map((s) => s.title)).toEqual(["Orchestrator", "Next", "Waiting", "Not filed"]);
+    expect(sections[1].peers.map((p) => p.name)).toEqual(["n1", "n2"]);
+    expect(sections[3].peers.map((p) => p.name)).toEqual(["loose"]);
+  });
+
+  it("groups by section on its own once a session is filed", () => {
+    view([peer({ name: "w", section: WAITING }), peer({ name: "loose", circle: "research" })]);
+    expect(screen.getByText("Waiting")).toBeTruthy();
+    expect(screen.getByText("Not filed")).toBeTruthy();
+    expect(screen.queryByText("research")).toBeNull();
+    // The unfiled start folded; the filed are in view.
+    expect(screen.queryByRole("button", { name: /^Open loose:/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Open w:/ })).toBeTruthy();
+  });
+});
+
+describe("a circle derived from a project path", () => {
+  it("reads as the folder its agents share", () => {
+    const sections = agentSections([
+      peer({ name: "a", circle: "project-0123456789ab", path: "/work/site/" }),
+      peer({ name: "b", circle: "project-0123456789ab", path: "/work/site" }),
+      peer({ name: "c", circle: "project-ba9876543210", path: "/work/api" }),
+    ]);
+    expect(sections.map((s) => s.title)).toEqual(["api", "site"]);
+  });
+});
+
 describe("AgentsView: an agent on another machine that needs you", () => {
   it("shows its needs-you count, matched by its remote parts (the id is opaque)", () => {
     // Remote because it was read from desk, not because its host's name differs.
