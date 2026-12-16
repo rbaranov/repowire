@@ -72,9 +72,9 @@ type PeerInfo struct {
 	// Section is the group a person filed the session under in its runtime's
 	// own UI (the Claude desktop app's sidebar), when the daemon is set to
 	// read it. Surfaces group by it in place of the circle.
-	Section *PeerSection `json:"section,omitempty"`
-	RemoteLabel string `json:"remote_label,omitempty"`
-	RemoteName  string `json:"remote_name,omitempty"`
+	Section     *PeerSection `json:"section,omitempty"`
+	RemoteLabel string       `json:"remote_label,omitempty"`
+	RemoteName  string       `json:"remote_name,omitempty"`
 	// Address is how home routes to this peer across machines,
 	// peer_id@machine, with the relay on; clients send to it as given.
 	Address     string           `json:"address,omitempty"`
