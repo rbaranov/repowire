@@ -331,6 +331,12 @@ func runStop(backend string, remindersOnly bool) int {
 	}
 	payload := Normalize(raw, backend)
 	paneID := hookKey(backend, payload.CWD)
+	if paneID == "" && os.Getenv("REPOWIRE_DISPLAY_NAME") == "" {
+		// Off the mesh, with nothing but its folder to go by. A folder's name
+		// does not identify a session: reporting under it would post this
+		// turn to, and rename, whichever peer's address happens to equal it.
+		return 0
+	}
 	paneless := isPanelessKey(paneID)
 	if paneID != "" {
 		_ = os.Remove(streamerPIDPath(paneID))

@@ -494,3 +494,39 @@ func TestHookSessionTitleComesFromTheSessionRecord(t *testing.T) {
 		}
 	}
 }
+
+// A session that is not on the mesh (no pane, no paneless key) knows only
+// its folder. Its Stop hook used to report under the folder's name, so a
+// run in ~/work/site posted its turn to, and renamed, the peer whose address
+// was "site".
+func TestStopOffTheMeshDoesNotReportUnderItsFoldersName(t *testing.T) {
+	panelessTestEnvironment(t, true)
+	t.Setenv(claudeMessagingSocketEnv, "") // no inbox: the session may not join
+	t.Setenv("REPOWIRE_DISPLAY_NAME", "")
+	dir := filepath.Join(t.TempDir(), "site")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	record := &recordedRequests{}
+	panelessTestDaemon(t, record)
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin := os.Stdin
+	os.Stdin = read
+	t.Cleanup(func() { os.Stdin = stdin })
+	if _, err := write.WriteString(`{"hook_event_name":"Stop","cwd":"` + dir + `","session_id":"run","session_title":"A scheduled run","last_assistant_message":"done"}`); err != nil {
+		t.Fatal(err)
+	}
+	write.Close()
+	if code := runStop("claude-code", false); code != 0 {
+		t.Fatalf("runStop = %d", code)
+	}
+	record.mu.Lock()
+	defer record.mu.Unlock()
+	if len(record.paths) != 0 {
+		t.Fatalf("a session off the mesh reported to the daemon: %v %v", record.paths, record.items)
+	}
+}
