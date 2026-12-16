@@ -72,6 +72,8 @@ function folderTitle(key: string, peers: Peer[]): string {
   return folders.size === 1 ? [...folders][0] : circleTitle(key);
 }
 
+const UNFILED_KEY = "section:";
+
 /** The person's own sections in their order, then everyone not filed in one. */
 function bySection(rest: Peer[]): AgentSection[] {
   const groups = new Map<string, { title: string; order: number; peers: Peer[] }>();
@@ -88,7 +90,7 @@ function bySection(rest: Peer[]): AgentSection[] {
   const sections: AgentSection[] = [...groups.entries()]
     .sort(([, a], [, b]) => a.order - b.order || a.title.localeCompare(b.title))
     .map(([id, g]) => ({ key: `section:${id}`, title: g.title, peers: g.peers.sort(byRank), collapsible: true }));
-  if (unfiled.length > 0) sections.push({ key: "section:", title: "Not filed", peers: unfiled.sort(byRank), collapsible: true });
+  if (unfiled.length > 0) sections.push({ key: UNFILED_KEY, title: "Not filed", peers: unfiled.sort(byRank), collapsible: true });
   return sections;
 }
 
@@ -182,7 +184,9 @@ export function AgentsView({
   onBroadcast: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // Sessions not filed in any section start folded: the filed ones are what
+  // the person keeps in view.
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set([UNFILED_KEY]));
   const [groupChoice, setGroupChoice] = useState<GroupBy>(readGroupBy);
   const pickGroup = (next: GroupBy) => {
     setGroupChoice(next);

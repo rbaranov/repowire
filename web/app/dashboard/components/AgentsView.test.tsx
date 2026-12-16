@@ -74,6 +74,9 @@ describe("agentSections by the person's own sections", () => {
     expect(screen.getByText("Waiting")).toBeTruthy();
     expect(screen.getByText("Not filed")).toBeTruthy();
     expect(screen.queryByText("research")).toBeNull();
+    // The unfiled start folded; the filed are in view.
+    expect(screen.queryByRole("button", { name: /^Open loose:/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Open w:/ })).toBeTruthy();
   });
 });
 
