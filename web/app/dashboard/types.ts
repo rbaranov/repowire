@@ -28,6 +28,10 @@ export interface Peer {
   /** Whether the circle spans the owner's machines; reserved circles are
    * local only. Absent from an older daemon: unknown (rfcs/machines.md). */
   circle_shared?: boolean;
+  /** The group the person filed the session under in its runtime's own UI
+   *  (the Claude app's sidebar), when the daemon reads it: grouped by in
+   *  place of the circle. */
+  section?: { id: string; name: string; order: number };
   role?: "agent" | "service" | "orchestrator" | "human";
   last_seen?: string;
   description?: string;

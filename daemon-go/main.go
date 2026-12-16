@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/claudeapp"
 	"github.com/repowire/repowire/daemon-go/cli"
 	"github.com/repowire/repowire/daemon-go/codexbridge"
 	"github.com/repowire/repowire/daemon-go/config"
@@ -303,6 +304,11 @@ func runDaemon() {
 	// without the registry learning the tracker's shape. It also builds the
 	// QueryTracker + MessageRouter the delivery/session groups need.
 	h := hub.NewHubWithTransport(reg, transport, *authToken)
+	if cfg.Daemon.ClaudeAppSections {
+		if reader := claudeapp.Default(); reader != nil {
+			h.SetSectionSource(reader)
+		}
+	}
 	selfMachine, _ := os.Hostname()
 
 	// (6) Application services. AskTracker is the in-memory open-ask store;

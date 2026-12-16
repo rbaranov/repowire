@@ -21,7 +21,13 @@ const agentPageSize = 6
 const agentPickerCap = 32
 const agentPromptCap = 64
 
-type agentTarget struct{ id, machine, address, label, name, status string }
+type agentTarget struct {
+	id, machine, address, label, name, status string
+	// section is where the person filed the session in its runtime's own UI
+	// ("" for none); sectionOrder is that section's place among the others.
+	section      string
+	sectionOrder int
+}
 type agentPicker struct {
 	creation      string
 	user, message int64
@@ -203,11 +209,26 @@ func (b *Telegram) agentRoster(ctx context.Context, activeOnly bool) ([]agentTar
 			address = id
 		}
 		label := senderLabel(textField(p, "label"), textField(p, "display_name"), nil)
-		targets = append(targets, agentTarget{id, machine, address, label, textField(p, "display_name"), status})
+		target := agentTarget{id: id, machine: machine, address: address, label: label, name: textField(p, "display_name"), status: status}
+		if section, ok := p["section"].(map[string]any); ok {
+			target.section = textField(section, "name")
+			if order, ok := section["order"].(float64); ok {
+				target.sectionOrder = int(order)
+			}
+		}
+		targets = append(targets, target)
 	}
+	// Filed sessions first, section by section in the person's own order;
+	// the rest after them.
 	sort.Slice(targets, func(i, j int) bool {
 		x, y := targets[i], targets[j]
-		return x.label+"\x00"+x.machine+"\x00"+x.address < y.label+"\x00"+y.machine+"\x00"+y.address
+		if (x.section == "") != (y.section == "") {
+			return x.section != ""
+		}
+		if x.sectionOrder != y.sectionOrder {
+			return x.sectionOrder < y.sectionOrder
+		}
+		return x.section+"\x00"+x.label+"\x00"+x.machine+"\x00"+x.address < y.section+"\x00"+y.label+"\x00"+y.machine+"\x00"+y.address
 	})
 	return targets, len(out.Partial) > 0 || out.RelayError != "", nil
 }
@@ -249,7 +270,11 @@ func agentPage(token string, p *agentPicker, page int) (string, any) {
 		}
 		// Index makes even identical or truncated labels distinguishable; full
 		// destination is shown before any composition can be submitted.
-		label := fmt.Sprintf("%d · %s · %s", i+1, shortAgent(t.label, 40), shortAgent(machine, 16))
+		name := shortAgent(t.label, 40)
+		if t.section != "" {
+			name = shortAgent(t.section, 12) + " ▸ " + name
+		}
+		label := fmt.Sprintf("%d · %s · %s", i+1, name, shortAgent(machine, 16))
 		if t.status == "busy" {
 			label += " · busy"
 		}
