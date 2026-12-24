@@ -147,7 +147,8 @@ func TestTelegramAgentsPagesAndSelection(t *testing.T) {
 	pageJSON, _ := json.Marshal(sent[len(sent)-1].payload)
 	t.Logf("picker payload: %s", pageJSON)
 	rows := sent[len(sent)-1].payload["reply_markup"].(map[string]any)["inline_keyboard"].([]any)
-	if len(rows) != 8 {
+	// 14 sessions fit one page: three rows of numbers and Refresh/Close.
+	if len(rows) != 4 {
 		t.Fatalf("rows=%d", len(rows))
 	}
 	for _, row := range rows {
@@ -157,7 +158,7 @@ func TestTelegramAgentsPagesAndSelection(t *testing.T) {
 			}
 		}
 	}
-	if err := r.callback(token, p, "p:1"); err != nil {
+	if err := r.callback(token, p, "p:0"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.callback(token, p, "s:7"); err != nil {
@@ -527,7 +528,7 @@ func TestTelegramAgentsAmbiguousPickerCommandRedelivery(t *testing.T) {
 	}
 	attempts := 0
 	for _, c := range r.api.sent() {
-		if strings.HasPrefix(textField(c.payload, "text"), "Choose an agent") {
+		if strings.HasPrefix(textField(c.payload, "text"), agentPickerHead) {
 			attempts++
 		}
 	}
@@ -598,7 +599,7 @@ func TestTelegramAgentsAcceptedCreationRedelivery(t *testing.T) {
 	picker, prompt := 0, 0
 	for _, c := range r.api.sent() {
 		text := textField(c.payload, "text")
-		if strings.HasPrefix(text, "Choose an agent") {
+		if strings.HasPrefix(text, agentPickerHead) {
 			picker++
 		}
 		if strings.HasPrefix(text, agentMarker) {
@@ -640,5 +641,49 @@ func TestTelegramAgentsCreationReceiptsSurviveCloseAndCancel(t *testing.T) {
 	}
 	if r.count() != 0 {
 		t.Fatal("cancel/close sent")
+	}
+}
+
+func TestTelegramAgentsTitlesAreReadInFull(t *testing.T) {
+	long := "Магазин: ошибки оплаты видны сразу, а не после письма покупателя <срочно>"
+	p := &agentPicker{targets: []agentTarget{
+		{label: long, section: "В работе", machine: "laptop-one.local", status: "busy"},
+		{label: "Сад: список растений", section: "В работе", machine: "laptop-one.local"},
+		{label: "Отпуск: билеты", machine: "laptop-one.local"},
+	}}
+	text, markup := agentPage("t", p, 0)
+	for _, want := range []string{
+		"<b>В работе</b>\n1. Магазин: ошибки оплаты видны сразу, а не после письма покупателя &lt;срочно&gt; ⏳\n2. Сад: список растений",
+		"<b>Без группы</b>\n3. Отпуск: билеты",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "laptop") || strings.Contains(text, "1/1") {
+		t.Fatalf("the only machine or a page count is shown:\n%s", text)
+	}
+	raw, _ := json.Marshal(markup)
+	if strings.Contains(string(raw), "Магазин") || !strings.Contains(string(raw), `"text":"1"`) {
+		t.Fatalf("a button carries more than its number: %s", raw)
+	}
+	p.targets[2].machine = "laptop-two.local"
+	text, _ = agentPage("t", p, 0)
+	if !strings.Contains(text, "3. Отпуск: билеты (laptop-two)") {
+		t.Fatalf("two machines are not told apart:\n%s", text)
+	}
+}
+
+func TestTelegramAgentsLongRosterStaysWithinTelegramsLimit(t *testing.T) {
+	p := &agentPicker{partial: true}
+	for i := 0; i < 2*agentPageSize; i++ {
+		p.targets = append(p.targets, agentTarget{label: strings.Repeat("ж", 300), section: fmt.Sprint(i, strings.Repeat("щ", 300)), machine: fmt.Sprint(i, strings.Repeat("m", 100)), status: "busy"})
+	}
+	text, _ := agentPage("t", p, 1)
+	if n := len([]rune(text)); n > 4096 {
+		t.Fatalf("%d characters", n)
+	}
+	if !strings.Contains(text, fmt.Sprintf("\n%d. ", agentPageSize+1)) {
+		t.Fatal("numbers restart on the second page")
 	}
 }

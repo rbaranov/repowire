@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"html"
 	"net/http"
 	"sort"
 	"strconv"
@@ -15,9 +16,18 @@ import (
 	"time"
 )
 
-const agentMarker = "✍ Repowire compose · "
+const agentMarker = "✍ Пишем сессии: "
+
+// agentMarkerOld marks drafts sent before the texts here became Russian: a
+// late reply to one is still refused, not routed as an ordinary message.
+const agentMarkerOld = "✍ Repowire compose · "
+const agentPickerHead = "Кому написать? Нажми номер."
 const agentTTL = 15 * time.Minute
-const agentPageSize = 6
+
+// A page is a message, limited by Telegram to 4096 characters: 25 rows with
+// the caps in agentPage stay under it.
+const agentPageSize = 25
+const agentButtonsPerRow = 6
 const agentPickerCap = 32
 const agentPromptCap = 64
 
@@ -254,48 +264,74 @@ func shortAgent(s string, n int) string {
 	}
 	return string(r)
 }
+func agentMachine(s string) string {
+	if s == "" {
+		return "этот мак"
+	}
+	return strings.TrimSuffix(s, ".local")
+}
+
+// agentPage puts the titles into the message and only numbers on the buttons:
+// a Telegram button is one line cut in the middle, so titles there could not
+// be read. The machine is named only when the roster has more than one.
 func agentPage(token string, p *agentPicker, page int) (string, any) {
 	pages := (len(p.targets) + agentPageSize - 1) / agentPageSize
-	rows := [][]map[string]string{}
 	start := page * agentPageSize
-	end := start + agentPageSize
-	if end > len(p.targets) {
-		end = len(p.targets)
+	end := min(start+agentPageSize, len(p.targets))
+	machines, sections, busy := map[string]bool{}, false, false
+	for _, t := range p.targets {
+		machines[t.machine] = true
+		sections = sections || t.section != ""
+		busy = busy || t.status == "busy"
 	}
+	var text strings.Builder
+	text.WriteString(agentPickerHead)
+	if pages > 1 {
+		fmt.Fprintf(&text, " Страница %d из %d.", page+1, pages)
+	}
+	if busy {
+		text.WriteString(" ⏳ – сейчас работает.")
+	}
+	rows := [][]map[string]string{}
 	for i := start; i < end; i++ {
 		t := p.targets[i]
-		machine := t.machine
-		if machine == "" {
-			machine = "this machine"
+		if i == start || t.section != p.targets[i-1].section {
+			text.WriteString("\n")
+			if sections {
+				section := t.section
+				if section == "" {
+					section = "Без группы"
+				}
+				text.WriteString("\n<b>" + html.EscapeString(shortAgent(section, 32)) + "</b>")
+			}
 		}
-		// Index makes even identical or truncated labels distinguishable; full
-		// destination is shown before any composition can be submitted.
-		name := shortAgent(t.label, 40)
-		if t.section != "" {
-			name = shortAgent(t.section, 12) + " ▸ " + name
+		fmt.Fprintf(&text, "\n%d. %s", i+1, html.EscapeString(shortAgent(t.label, 80)))
+		if len(machines) > 1 {
+			text.WriteString(" (" + html.EscapeString(shortAgent(agentMachine(t.machine), 20)) + ")")
 		}
-		label := fmt.Sprintf("%d · %s · %s", i+1, name, shortAgent(machine, 16))
 		if t.status == "busy" {
-			label += " · busy"
+			text.WriteString(" ⏳")
 		}
-		rows = append(rows, []map[string]string{{"text": label, "callback_data": fmt.Sprintf("ag:%s:s:%d", token, i)}})
+		if (i-start)%agentButtonsPerRow == 0 {
+			rows = append(rows, nil)
+		}
+		rows[len(rows)-1] = append(rows[len(rows)-1], map[string]string{"text": strconv.Itoa(i + 1), "callback_data": fmt.Sprintf("ag:%s:s:%d", token, i)})
 	}
 	nav := []map[string]string{}
 	if page > 0 {
-		nav = append(nav, map[string]string{"text": "‹ Previous", "callback_data": fmt.Sprintf("ag:%s:p:%d", token, page-1)})
+		nav = append(nav, map[string]string{"text": "‹ Назад", "callback_data": fmt.Sprintf("ag:%s:p:%d", token, page-1)})
 	}
 	if page+1 < pages {
-		nav = append(nav, map[string]string{"text": "Next ›", "callback_data": fmt.Sprintf("ag:%s:p:%d", token, page+1)})
+		nav = append(nav, map[string]string{"text": "Дальше ›", "callback_data": fmt.Sprintf("ag:%s:p:%d", token, page+1)})
 	}
 	if len(nav) > 0 {
 		rows = append(rows, nav)
 	}
-	rows = append(rows, []map[string]string{{"text": "Refresh", "callback_data": "ag:" + token + ":r:0"}, {"text": "Close", "callback_data": "ag:" + token + ":x:0"}})
-	text := fmt.Sprintf("Choose an agent · %d/%d\nSelection opens a draft; nothing is sent yet.", page+1, pages)
+	rows = append(rows, []map[string]string{{"text": "Обновить", "callback_data": "ag:" + token + ":r:0"}, {"text": "Закрыть", "callback_data": "ag:" + token + ":x:0"}})
 	if p.partial {
-		text += "\nSome machines could not be read."
+		text.WriteString("\n\nЧасть маков не ответила, их сессий здесь нет.")
 	}
-	return text, map[string]any{"inline_keyboard": rows}
+	return text.String(), map[string]any{"inline_keyboard": rows}
 }
 func (b *Telegram) openAgents(ctx context.Context, m map[string]any, creation string) error {
 	user := agentUser(m)
@@ -341,7 +377,7 @@ func (b *Telegram) openAgents(ctx context.Context, m map[string]any, creation st
 	var sent struct {
 		ID int64 `json:"message_id"`
 	}
-	err = b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": text, "reply_markup": markup}, &sent)
+	err = b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": text, "parse_mode": "HTML", "reply_markup": markup}, &sent)
 	a.mu.Lock()
 	p.message = sent.ID
 	p.busy = false
@@ -393,7 +429,7 @@ func (b *Telegram) agentCallback(ctx context.Context, c, m map[string]any) error
 		a.mu.Lock()
 		p.closed = true
 		a.mu.Unlock()
-		return b.call(ctx, "editMessageText", map[string]any{"chat_id": b.chatID, "message_id": p.message, "text": "Agent picker closed.", "reply_markup": map[string]any{"inline_keyboard": []any{}}}, nil)
+		return b.call(ctx, "editMessageText", map[string]any{"chat_id": b.chatID, "message_id": p.message, "text": "Список закрыт.", "reply_markup": map[string]any{"inline_keyboard": []any{}}}, nil)
 	case "r":
 		a.mu.Lock()
 		p.closed = true
@@ -404,7 +440,7 @@ func (b *Telegram) agentCallback(ctx context.Context, c, m map[string]any) error
 			return refuse()
 		}
 		text, markup := agentPage(parts[1], &snapshot, i)
-		return b.call(ctx, "editMessageText", map[string]any{"chat_id": b.chatID, "message_id": p.message, "text": text, "reply_markup": markup}, nil)
+		return b.call(ctx, "editMessageText", map[string]any{"chat_id": b.chatID, "message_id": p.message, "text": text, "parse_mode": "HTML", "reply_markup": markup}, nil)
 	case "s":
 		if i >= len(snapshot.targets) {
 			return refuse()
@@ -427,15 +463,11 @@ func (b *Telegram) agentCallback(ctx context.Context, c, m map[string]any) error
 		}
 		a.creating++
 		a.mu.Unlock()
-		machine := t.machine
-		if machine == "" {
-			machine = "this machine"
-		}
-		text := agentMarker + shortAgent(t.label, 100) + " · " + shortAgent(machine, 64) + "\n@" + shortAgent(t.name, 120) + "\nDestination: " + t.address + "\nReply to THIS message with text to send. Reply /cancel to cancel. Draft expires in 15 minutes."
+		text := agentMarker + shortAgent(t.label, 100) + "\nОтветь на это сообщение, и текст уйдёт ей. Отменить: /cancel. Черновик ждёт 15 минут.\n\nМак: " + shortAgent(agentMachine(t.machine), 64) + "\nАдрес: " + t.address
 		var sent struct {
 			ID int64 `json:"message_id"`
 		}
-		err := b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": text, "reply_markup": map[string]any{"force_reply": true, "input_field_placeholder": "Write to " + shortAgent(t.label, 45)}, "reply_parameters": map[string]any{"message_id": tgID(m["message_id"])}}, &sent)
+		err := b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": text, "reply_markup": map[string]any{"force_reply": true, "input_field_placeholder": "Сообщение: " + shortAgent(t.label, 45)}, "reply_parameters": map[string]any{"message_id": tgID(m["message_id"])}}, &sent)
 		a.mu.Lock()
 		// Ambiguous creation remains a reserved slot until TTL; there is no
 		// safe returned prompt ID. A marker reply will fail closed regardless.
@@ -471,7 +503,8 @@ func (b *Telegram) agentMessage(ctx context.Context, u, m map[string]any) (bool,
 	a.prune(time.Now())
 	p := a.prompts[id]
 	a.mu.Unlock()
-	marker := strings.HasPrefix(textField(parent, "text"), agentMarker)
+	quoted := textField(parent, "text")
+	marker := strings.HasPrefix(quoted, agentMarker) || strings.HasPrefix(quoted, agentMarkerOld)
 	if p == nil && !marker {
 		if parent == nil && agentsCommand(strings.TrimSpace(textField(m, "text"))) {
 			return true, b.openAgents(ctx, m, fmt.Sprintf("m:%d:%d", tgID(u["update_id"]), tgID(m["message_id"])))
