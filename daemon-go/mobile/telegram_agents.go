@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 const agentMarker = "✍ Пишем сессии: "
@@ -24,15 +26,15 @@ const agentMarkerOld = "✍ Repowire compose · "
 const agentPickerHead = "Кому написать? Нажми номер."
 const agentTTL = 15 * time.Minute
 
-// A page is a message, limited by Telegram to 4096 characters: 25 rows with
+// A page is a message, limited by Telegram to 4096 characters: 20 rows with
 // the caps in agentPage stay under it.
-const agentPageSize = 25
+const agentPageSize = 20
 const agentButtonsPerRow = 6
 const agentPickerCap = 32
 const agentPromptCap = 64
 
 type agentTarget struct {
-	id, machine, address, label, name, status string
+	id, machine, address, label, name, status, backend string
 	// section is where the person filed the session in its runtime's own UI
 	// ("" for none); sectionOrder is that section's place among the others.
 	section      string
@@ -218,8 +220,7 @@ func (b *Telegram) agentRoster(ctx context.Context, activeOnly bool) ([]agentTar
 			}
 			address = id
 		}
-		label := senderLabel(textField(p, "label"), textField(p, "display_name"), nil)
-		target := agentTarget{id: id, machine: machine, address: address, label: label, name: textField(p, "display_name"), status: status}
+		target := agentTarget{id: id, machine: machine, address: address, label: agentTitle(p, machine), name: textField(p, "display_name"), status: status, backend: textField(p, "backend")}
 		if section, ok := p["section"].(map[string]any); ok {
 			target.section = textField(section, "name")
 			if order, ok := section["order"].(float64); ok {
@@ -271,6 +272,33 @@ func agentMachine(s string) string {
 	return strings.TrimSuffix(s, ".local")
 }
 
+// agentTitle is the session's own title. The daemon's label is made for a
+// whole roster: it names the machine of a remote agent, and gives the address
+// when any other session, even one long closed, had the same title. Here the
+// machine is told apart by agentPage, and so are two listed twins.
+func agentTitle(p map[string]any, machine string) string {
+	if metadata, ok := p["metadata"].(map[string]any); ok {
+		if title := proto.TitleLabel(textField(metadata, "native_name")); title != "" {
+			return title
+		}
+	}
+	label := senderLabel(textField(p, "label"), textField(p, "display_name"), nil)
+	if machine != "" {
+		label = strings.TrimSuffix(strings.TrimSuffix(label, " on "+machine), "@"+machine)
+	}
+	return label
+}
+
+// agentRuntimes are the runtimes a row names; Claude Code, the usual one, is not.
+var agentRuntimes = map[string]string{"claude-code": "", "codex": "Codex", "opencode": "OpenCode", "pi": "Pi"}
+
+func agentRuntime(backend string) string {
+	if name, known := agentRuntimes[backend]; known {
+		return name
+	}
+	return backend
+}
+
 // agentPage puts the titles into the message and only numbers on the buttons:
 // a Telegram button is one line cut in the middle, so titles there could not
 // be read. The machine is named only when the roster has more than one.
@@ -278,9 +306,10 @@ func agentPage(token string, p *agentPicker, page int) (string, any) {
 	pages := (len(p.targets) + agentPageSize - 1) / agentPageSize
 	start := page * agentPageSize
 	end := min(start+agentPageSize, len(p.targets))
-	machines, sections, busy := map[string]bool{}, false, false
+	machines, titles, sections, busy := map[string]bool{}, map[string]int{}, false, false
 	for _, t := range p.targets {
 		machines[t.machine] = true
+		titles[t.label]++
 		sections = sections || t.section != ""
 		busy = busy || t.status == "busy"
 	}
@@ -306,6 +335,12 @@ func agentPage(token string, p *agentPicker, page int) (string, any) {
 			}
 		}
 		fmt.Fprintf(&text, "\n%d. %s", i+1, html.EscapeString(shortAgent(t.label, 80)))
+		if titles[t.label] > 1 {
+			text.WriteString(" [" + html.EscapeString(shortAgent(t.name, 28)) + "]")
+		}
+		if runtime := agentRuntime(t.backend); runtime != "" {
+			text.WriteString(" · " + html.EscapeString(shortAgent(runtime, 12)))
+		}
 		if len(machines) > 1 {
 			text.WriteString(" (" + html.EscapeString(shortAgent(agentMachine(t.machine), 20)) + ")")
 		}

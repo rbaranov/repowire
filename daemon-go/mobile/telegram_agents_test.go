@@ -677,7 +677,7 @@ func TestTelegramAgentsTitlesAreReadInFull(t *testing.T) {
 func TestTelegramAgentsLongRosterStaysWithinTelegramsLimit(t *testing.T) {
 	p := &agentPicker{partial: true}
 	for i := 0; i < 2*agentPageSize; i++ {
-		p.targets = append(p.targets, agentTarget{label: strings.Repeat("ж", 300), section: fmt.Sprint(i, strings.Repeat("щ", 300)), machine: fmt.Sprint(i, strings.Repeat("m", 100)), status: "busy"})
+		p.targets = append(p.targets, agentTarget{label: strings.Repeat("ж", 300), section: fmt.Sprint(i, strings.Repeat("щ", 300)), machine: fmt.Sprint(i, strings.Repeat("m", 100)), status: "busy", name: strings.Repeat("n", 100), backend: strings.Repeat("b", 50)})
 	}
 	text, _ := agentPage("t", p, 1)
 	if n := len([]rune(text)); n > 4096 {
@@ -685,5 +685,34 @@ func TestTelegramAgentsLongRosterStaysWithinTelegramsLimit(t *testing.T) {
 	}
 	if !strings.Contains(text, fmt.Sprintf("\n%d. ", agentPageSize+1)) {
 		t.Fatal("numbers restart on the second page")
+	}
+}
+
+// The rows are as the daemon serves another machine's agents: the label names
+// the machine, and a title an offline session also has falls back to the address.
+func TestTelegramAgentsRowsReadByTitleAndRuntime(t *testing.T) {
+	r := newAgentRig(t)
+	row := func(id, backend, label, title string) map[string]any {
+		return map[string]any{"peer_id": id, "machine": "desk", "address": id + "@desk", "display_name": id, "label": label, "role": "agent", "status": "online", "addressable": true, "backend": backend, "metadata": map[string]any{"native_name": title}}
+	}
+	r.rows = []map[string]any{
+		row("sad-spisok-2", "claude-code", "sad-spisok-2@desk", "Сад: список растений"),
+		row("otpusk", "codex", "Отпуск: билеты on desk", "Отпуск: билеты"),
+		row("plain-name", "opencode", "Plain name on desk", ""),
+		row("twin-1", "claude-code", "twin-1@desk", "Дом: ремонт"),
+		row("twin-2", "claude-code", "twin-2@desk", "Дом: ремонт"),
+	}
+	targets, _, err := r.bot.agentRoster(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := agentPage("t", &agentPicker{targets: targets}, 0)
+	for _, want := range []string{". Сад: список растений\n", ". Отпуск: билеты · Codex\n", ". Plain name · OpenCode", ". Дом: ремонт [twin-1]\n", ". Дом: ремонт [twin-2]\n"} {
+		if !strings.Contains(text+"\n", want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "desk") {
+		t.Errorf("the machine is named:\n%s", text)
 	}
 }
