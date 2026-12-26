@@ -641,9 +641,13 @@ func formatIdentity(displayName, peerID, circle string) string {
 		"Lines starting \"@human\" are the user's. Tools: peers, send, reply, inbox."
 }
 
-// FormatIdentity is formatIdentity for the Codex bridge.
+// FormatIdentity is formatIdentity for the Codex bridge. Codex lists MCP tools
+// by server only and leaves loading them to the model, which then answered mail
+// in its own chat, where the sender never sees it. So it is told both things.
 func FormatIdentity(displayName, peerID, circle string) string {
-	return formatIdentity(displayName, peerID, circle)
+	return formatIdentity(displayName, peerID, circle) + " " +
+		"The sender of a message, @human included, does not see this chat: answer each message that asks for something by calling reply with its message id, then finish the turn. " +
+		"These are the tools of the MCP server repowire (mcp__repowire__reply and so on). Codex may not list them; they are still there, so look them up before saying you cannot reply."
 }
 
 func gitStatus(cwd string) map[string]any {
