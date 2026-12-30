@@ -309,7 +309,8 @@ func runDaemon() {
 			h.SetSectionSource(reader)
 		}
 	}
-	selfMachine, _ := os.Hostname()
+	hub.SetMachineID(cfg.Daemon.MachineID)
+	selfMachine := hub.MachineID()
 
 	// (6) Application services. AskTracker is the in-memory open-ask store;
 	// PeerDelivery composes registry-access + transport-choice + ask/notify

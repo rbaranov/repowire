@@ -30,7 +30,8 @@ With the relay off, a daemon lists only itself.
 
 Each id belongs to one machine. A second install that connects with a
 connected machine's id is refused with `machine_id_taken`. Rename one of the
-hosts to fix it.
+hosts, or pin an id for one of them with
+[`daemon.machine_id`](../reference/configuration.md#daemonmachine_id).
 
 ## Home
 
