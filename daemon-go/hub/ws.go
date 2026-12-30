@@ -210,7 +210,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	machine, _ := os.Hostname()
+	machine := MachineID()
 	params := peer.AllocateParams{
 		Circle:        circle,
 		CircleSource:  circleSource,

@@ -91,9 +91,12 @@ func (c RetentionConfig) Durations() (content, records time.Duration) {
 }
 
 type DaemonConfig struct {
-	Host                    string               `yaml:"host"`
-	Port                    int                  `yaml:"port"`
-	AuthToken               string               `yaml:"auth_token"`
+	Host      string `yaml:"host"`
+	Port      int    `yaml:"port"`
+	AuthToken string `yaml:"auth_token"`
+	// MachineID pins the id this machine is known by on the relay and in its
+	// peers; empty uses the hostname. Set it where the hostname is not stable.
+	MachineID               string               `yaml:"machine_id"`
 	HeartbeatInterval       int                  `yaml:"heartbeat_interval"`
 	PruneMaxAgeHours        float64              `yaml:"prune_max_age_hours"`
 	PeerReapTTLSeconds      float64              `yaml:"peer_reap_ttl_seconds"`
@@ -668,6 +671,7 @@ func applyEnv(cfg *Config) {
 	setFloatEnv(&cfg.Retention.ContentDays, "REPOWIRE_RETENTION__CONTENT_DAYS")
 	setFloatEnv(&cfg.Retention.RecordsDays, "REPOWIRE_RETENTION__RECORDS_DAYS")
 	setIntEnv(&cfg.Retention.Copies, "REPOWIRE_RETENTION__COPIES")
+	setStringEnv(&cfg.Daemon.MachineID, "REPOWIRE_DAEMON__MACHINE_ID")
 	setBoolEnv(&cfg.Daemon.PanelessClaude, "REPOWIRE_DAEMON__PANELESS_CLAUDE")
 	setBoolEnv(&cfg.Daemon.ClaudeAppSections, "REPOWIRE_DAEMON__CLAUDE_APP_SECTIONS")
 	if value := os.Getenv("REPOWIRE_DAEMON__PANELESS_CIRCLE"); value != "" {

@@ -152,6 +152,23 @@ in the daemon. Stop and recreate peers that should adopt the new boundary.
 Restart and backend-switch refuse to replace the last pane in a window, because
 killing it would destroy the window before tmux could place its replacement.
 
+## `daemon.machine_id`
+
+Empty by default: the machine's id is its hostname. The id names the machine on
+the relay, in the `machine` of every peer the daemon registers, and in
+`X-Repowire-Machine`. Pin it where the hostname is not stable. A Mac with no
+`HostName` set takes its name from the network it is on, so after a restart it
+can come up under another id, or under the id of another machine on the same
+relay, which then refuses it with `machine_id_taken`.
+
+```yaml
+daemon:
+  machine_id: build-box
+```
+
+`REPOWIRE_DAEMON__MACHINE_ID` overrides it. Restart the daemon after a change.
+Peers registered under the old id keep it until they register again.
+
 ## `daemon.paneless_claude`
 
 Off by default. A Claude Code session outside tmux (the desktop app, a plain
