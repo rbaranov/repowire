@@ -773,3 +773,121 @@ func TestTelegramSaysWhenTheHumansSendWentUnanswered(t *testing.T) {
 		t.Fatalf("note = %+v", note.payload)
 	}
 }
+
+// A free-text ask that ends with a line of offered replies shows them as
+// buttons instead of Done, and the line is not shown as text. An ask between
+// machines carries text only, so this is how one offers a tap.
+func TestTelegramShowsOfferedRepliesAsButtons(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	bot, receipts := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
+	bot.handleInboxItem(context.Background(), inboxFrame("inb-20", "ask", "Stop the collector after the 29th?\n\n[[Yes, after the 29th | No, keep it]]", "", map[string]any{"correlation_id": "ask-20"}))
+	sent := api.sent()
+	if len(sent) != 1 || sent[0].payload["text"] != "❓ @orchestrator\nStop the collector after the 29th?" {
+		t.Fatalf("sent = %+v", sent)
+	}
+	rows, _ := sent[0].payload["reply_markup"].(map[string]any)["inline_keyboard"].([]any)
+	var got []string
+	for _, row := range rows {
+		button := row.([]any)[0].(map[string]any)
+		got = append(got, fmt.Sprint(button["text"], "=", button["callback_data"]))
+	}
+	if want := "Yes, after the 29th=ix:t:inb-20:0,No, keep it=ix:t:inb-20:1"; strings.Join(got, ",") != want {
+		t.Fatalf("buttons %v, want %s", got, want)
+	}
+	if (*receipts)[0]["status"] != "pushed" {
+		t.Fatalf("receipt = %+v", *receipts)
+	}
+}
+
+// Only a free-text ask offers replies, and only on a last line that fits:
+// anything else keeps its text and its usual buttons.
+func TestTelegramOfferedRepliesOnlyWhereTheyFit(t *testing.T) {
+	long := strings.Repeat("x", 41)
+	for name, tc := range map[string]struct {
+		text    string
+		body    string
+		replies int
+	}{
+		"two replies":      {"Merge?\n[[Yes | No]]", "Merge?", 2},
+		"one reply":        {"Seen?\n\n  [[Seen]]  \n", "Seen?", 1},
+		"no line":          {"Merge?", "Merge?", 0},
+		"line not last":    {"[[Yes | No]]\nMerge?", "[[Yes | No]]\nMerge?", 0},
+		"nothing before":   {"[[Yes | No]]", "[[Yes | No]]", 0},
+		"five replies":     {"Pick\n[[1 | 2 | 3 | 4 | 5]]", "Pick\n[[1 | 2 | 3 | 4 | 5]]", 0},
+		"an empty reply":   {"Pick\n[[Yes | ]]", "Pick\n[[Yes | ]]", 0},
+		"a reply too long": {"Pick\n[[" + long + "]]", "Pick\n[[" + long + "]]", 0},
+	} {
+		body, replies := replyOptions(tc.text)
+		if body != tc.body || len(replies) != tc.replies {
+			t.Errorf("%s: %q %v, want %q and %d replies", name, body, replies, tc.body, tc.replies)
+		}
+	}
+	bot, _ := newSurfaceBot(t, "http://127.0.0.1:1", "http://127.0.0.1:1")
+	for name, item := range map[string]map[string]any{
+		"a notify":          {"kind": "notify", "text": "Done\n[[Yes | No]]"},
+		"a choice question": {"kind": "ask", "text": "Pick\n[[Yes | No]]", "question": map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "a", "title": "A"}}}},
+	} {
+		if markup := bot.inboxMarkup("inb-1", item); markup != nil {
+			for _, row := range markup.(map[string]any)["inline_keyboard"].([]any) {
+				if data := row.([]any)[0].(map[string]string)["callback_data"]; strings.HasPrefix(data, "ix:t:") {
+					t.Errorf("%s offers replies: %s", name, data)
+				}
+			}
+		}
+	}
+}
+
+// A tap on an offered reply answers the ask with that reply's words. After a
+// restart of the bridge the replies are read again from the item, and a tap
+// that names no reply answers nothing.
+func TestTelegramOfferedReplyTapAnswersInWords(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	requests := make(chan capturedRequest, 10)
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		requests <- capturedRequest{method: r.Method, path: r.URL.RequestURI(), payload: payload}
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"item":{"id":"inb-21","kind":"ask","text":"Merge?\n[[Yes | No]]"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"action":"acked"}`))
+	}))
+	t.Cleanup(daemon.Close)
+	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+
+	bot.rememberOptions(replyOptionsKey+"inb-21", []string{"Yes", "No"})
+	if err := bot.onCallback(context.Background(), "ix:t:inb-21:1", 0); err != nil {
+		t.Fatal(err)
+	}
+	got := <-requests
+	if got.path != "/inbox/inb-21/reply" || got.payload["text"] != "No" || got.payload["surface"] != "telegram" || got.payload["option_id"] != nil {
+		t.Fatalf("remembered tap -> %s %v", got.path, got.payload)
+	}
+
+	restarted, _ := newSurfaceBot(t, api.URL, daemon.URL)
+	if err := restarted.onCallback(context.Background(), "ix:t:inb-21:0", 0); err != nil {
+		t.Fatal(err)
+	}
+	if read := <-requests; read.method != http.MethodGet || read.path != "/inbox/inb-21" {
+		t.Fatalf("after a restart the item is read first, got %s %s", read.method, read.path)
+	}
+	if got := <-requests; got.path != "/inbox/inb-21/reply" || got.payload["text"] != "Yes" {
+		t.Fatalf("tap after a restart -> %s %v", got.path, got.payload)
+	}
+
+	if err := restarted.onCallback(context.Background(), "ix:t:inb-21:7", 0); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case extra := <-requests:
+			if extra.method != http.MethodGet {
+				t.Fatalf("a tap that names no reply answered: %s %v", extra.path, extra.payload)
+			}
+			continue
+		default:
+		}
+		break
+	}
+}
