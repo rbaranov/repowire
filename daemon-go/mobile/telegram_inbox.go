@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -154,7 +155,12 @@ func (b *Telegram) writeReceipt(ctx context.Context, deliveryID string, refs []s
 func (b *Telegram) pushInboxItem(ctx context.Context, item map[string]any, replyToRef string) ([]string, error) {
 	id := textField(item, "id")
 	header := inboxHeader(item)
-	chunks := mdChunks(telegramStyle, htmlEscape(header), header, textField(item, "text"), telegramMessageLimit)
+	text := textField(item, "text")
+	if freeTextAsk(item) {
+		// The line of offered replies is shown as buttons, not as text.
+		text, _ = replyOptions(text)
+	}
+	chunks := mdChunks(telegramStyle, htmlEscape(header), header, text, telegramMessageLimit)
 	var refs []string
 	for index, chunk := range chunks {
 		payload := map[string]any{"chat_id": b.chatID, "text": chunk.rich, "parse_mode": "HTML"}
@@ -233,6 +239,14 @@ func (b *Telegram) inboxMarkup(id string, item map[string]any) any {
 	case textField(item, "kind") != "ask":
 		return nil
 	case question["kind"] != "choice":
+		if _, replies := replyOptions(textField(item, "text")); freeTextAsk(item) && len(replies) > 0 {
+			rows := []any{}
+			for index, title := range replies {
+				rows = append(rows, []any{map[string]string{"text": title, "callback_data": fmt.Sprintf("ix:t:%s:%d", id, index)}})
+			}
+			b.rememberOptions(replyOptionsKey+id, replies)
+			return map[string]any{"inline_keyboard": rows}
+		}
 		return map[string]any{"inline_keyboard": []any{[]any{map[string]string{"text": "✓ Done", "callback_data": "ix:a:" + id}}}}
 	}
 	rows := []any{}
@@ -258,6 +272,73 @@ func (b *Telegram) inboxMarkup(id string, item map[string]any) any {
 	return map[string]any{"inline_keyboard": rows}
 }
 
+// Replies a free-text ask offers. An ask between machines carries
+// text only, so an agent on another machine cannot send a choice question;
+// it ends its text with a line "[[Yes | No]]" instead. The bridge shows each
+// reply as a button, and a tap answers the ask with that reply's words, as a
+// swipe-reply with the same text would. Up to maxReplyOptions replies of up
+// to maxReplyRunes characters; a line that does not fit stays in the text.
+const (
+	replyOptionsKey = "t:"
+	maxReplyOptions = 4
+	maxReplyRunes   = 40
+)
+
+var replyOptionsLine = regexp.MustCompile(`(?s)^(.*\S)\s*\n[ \t]*\[\[([^\[\]\n]+)\]\]\s*$`)
+
+// freeTextAsk is an ask with no structured question.
+func freeTextAsk(item map[string]any) bool {
+	question, _ := item["question"].(map[string]any)
+	return textField(item, "kind") == "ask" && len(question) == 0
+}
+
+// replyOptions splits text into its body and the replies its last line
+// offers; with no such line the text is returned whole.
+func replyOptions(text string) (string, []string) {
+	match := replyOptionsLine.FindStringSubmatch(text)
+	if match == nil {
+		return text, nil
+	}
+	parts := strings.Split(match[2], "|")
+	if len(parts) > maxReplyOptions {
+		return text, nil
+	}
+	replies := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" || utf8.RuneCountInString(part) > maxReplyRunes {
+			return text, nil
+		}
+		replies = append(replies, part)
+	}
+	return match[1], replies
+}
+
+// offeredReplies is the replies of item id: remembered from its push, or
+// read again from the item after a restart of the bridge.
+func (b *Telegram) offeredReplies(ctx context.Context, id string) []string {
+	b.mu.Lock()
+	replies := b.options[replyOptionsKey+id]
+	b.mu.Unlock()
+	if len(replies) > 0 {
+		return replies
+	}
+	var result map[string]any
+	resp, err := b.daemon.JSON(ctx, http.MethodGet, "/inbox/"+id, nil, &result)
+	if err != nil || resp.StatusCode >= 300 {
+		return nil
+	}
+	item, ok := result["item"].(map[string]any)
+	if !ok {
+		item = result
+	}
+	if !freeTextAsk(item) {
+		return nil
+	}
+	_, replies = replyOptions(textField(item, "text"))
+	return replies
+}
+
 func (b *Telegram) rememberOptions(key string, ids []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -270,7 +351,8 @@ func (b *Telegram) rememberOptions(key string, ids []string) {
 	b.options[key] = ids
 }
 
-// onInboxCallback handles "o:<id>:<n>" (choice) and "a:<id>" (Done).
+// onInboxCallback handles "o:<id>:<n>" (choice), "t:<id>:<n>" (a reply a
+// free-text ask offered) and "a:<id>" (Done).
 // "s:<id>" (seen) is no longer rendered but still works on messages already
 // in a chat.
 func (b *Telegram) onInboxCallback(ctx context.Context, data string, messageID int64) error {
@@ -301,6 +383,16 @@ func (b *Telegram) onInboxCallback(ctx context.Context, data string, messageID i
 			return b.send(ctx, "That choice is no longer available.", nil)
 		}
 		return b.replyInbox(ctx, id, messageID, map[string]any{"surface": "telegram", "option_id": ids[index]}, "✓ Answered")
+	case "t":
+		if len(parts) != 3 {
+			return nil
+		}
+		index, err := strconv.Atoi(parts[2])
+		replies := b.offeredReplies(ctx, id)
+		if err != nil || index < 0 || index >= len(replies) {
+			return b.send(ctx, "That choice is no longer available. Swipe-reply to answer in words.", nil)
+		}
+		return b.replyInbox(ctx, id, messageID, map[string]any{"surface": "telegram", "text": replies[index]}, "✓ "+replies[index])
 	}
 	return nil
 }
