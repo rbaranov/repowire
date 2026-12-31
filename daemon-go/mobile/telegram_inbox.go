@@ -352,7 +352,8 @@ func (b *Telegram) rememberOptions(key string, ids []string) {
 }
 
 // onInboxCallback handles "o:<id>:<n>" (choice), "t:<id>:<n>" (a reply a
-// free-text ask offered) and "a:<id>" (Done).
+// free-text ask offered), "a:<id>" (Done) and "n" (the answer shown on a
+// question already answered).
 // "s:<id>" (seen) is no longer rendered but still works on messages already
 // in a chat.
 func (b *Telegram) onInboxCallback(ctx context.Context, data string, messageID int64) error {
@@ -362,6 +363,9 @@ func (b *Telegram) onInboxCallback(ctx context.Context, data string, messageID i
 	}
 	action, id := parts[0], parts[1]
 	switch action {
+	case "n":
+		// The button an answered question keeps: it only shows the answer.
+		return nil
 	case "s":
 		var result map[string]any
 		resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/"+id+"/read", map[string]any{"surface": "telegram"}, &result)
@@ -397,16 +401,25 @@ func (b *Telegram) onInboxCallback(ctx context.Context, data string, messageID i
 	return nil
 }
 
-// replyInbox replies on item id from a tap on messageID: once it lands, the
-// message's buttons go (there is nothing left to tap) and done says so.
+// replyInbox replies on item id from a tap on messageID. Once it lands, the
+// answer stays with its question: the message's buttons give way to one that
+// reads done, and done is sent as a Telegram reply to the message, so the
+// chat shows which question it answers.
 func (b *Telegram) replyInbox(ctx context.Context, id string, messageID int64, payload map[string]any, done string) error {
 	var result map[string]any
 	resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/"+id+"/reply", payload, &result)
 	if err != nil || resp.StatusCode >= 300 {
 		return b.send(ctx, "✗ Reply failed: "+daemonDetail(result, resp, err), nil)
 	}
-	b.clearKeyboard(ctx, messageID)
-	return b.send(ctx, done, nil)
+	if messageID == 0 {
+		return b.send(ctx, done, nil)
+	}
+	_ = b.call(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": b.chatID, "message_id": messageID,
+		"reply_markup": map[string]any{"inline_keyboard": []any{[]any{map[string]string{"text": done, "callback_data": "ix:n:-"}}}}}, nil)
+	confirmation := map[string]any{"chat_id": b.chatID, "text": done,
+		"reply_parameters": map[string]any{"message_id": messageID, "allow_sending_without_reply": true}}
+	b.owedKeyboard(confirmation)
+	return b.call(ctx, "sendMessage", confirmation, nil)
 }
 
 // clearKeyboard takes the buttons off messageID. A message without buttons

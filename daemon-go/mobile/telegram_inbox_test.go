@@ -891,3 +891,48 @@ func TestTelegramOfferedReplyTapAnswersInWords(t *testing.T) {
 		break
 	}
 }
+
+// A tap leaves its answer with the question: the question's buttons give way
+// to one that reads the answer, and the confirmation is a Telegram reply to
+// the question, not a bare line at the end of the chat.
+func TestTelegramTapLeavesTheAnswerWithItsQuestion(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	daemon, _ := fakeInboxDaemon(t, http.StatusOK)
+	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+	bot.rememberOptions(replyOptionsKey+"inb-30", []string{"Yes", "No"})
+	if err := bot.onCallback(context.Background(), "ix:t:inb-30:0", 77); err != nil {
+		t.Fatal(err)
+	}
+	var marked, confirmed bool
+	api.mu.Lock()
+	calls := append([]telegramCall(nil), api.calls...)
+	api.mu.Unlock()
+	for _, c := range calls {
+		switch c.method {
+		case "editMessageReplyMarkup":
+			rows, _ := c.payload["reply_markup"].(map[string]any)["inline_keyboard"].([]any)
+			if len(rows) != 1 || c.payload["message_id"] != float64(77) {
+				t.Fatalf("the question keeps one button on message 77: %v", c.payload)
+			}
+			button := rows[0].([]any)[0].(map[string]any)
+			marked = button["text"] == "✓ Yes" && button["callback_data"] == "ix:n:-"
+		case "sendMessage":
+			reply, _ := c.payload["reply_parameters"].(map[string]any)
+			confirmed = c.payload["text"] == "✓ Yes" && reply["message_id"] == float64(77)
+		}
+	}
+	if !marked || !confirmed {
+		t.Fatalf("marked=%v confirmed=%v in %+v", marked, confirmed, calls)
+	}
+	// The button that shows the answer does nothing when tapped.
+	before := len(calls)
+	if err := bot.onCallback(context.Background(), "ix:n:-", 77); err != nil {
+		t.Fatal(err)
+	}
+	api.mu.Lock()
+	after := len(api.calls)
+	api.mu.Unlock()
+	if after != before {
+		t.Fatalf("a tap on the shown answer made %d calls", after-before)
+	}
+}
