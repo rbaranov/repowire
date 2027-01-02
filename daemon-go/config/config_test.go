@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -205,7 +206,7 @@ experiments:
 		{len(cfg.Daemon.Spawn.Commands) == 0 && len(cfg.Daemon.Spawn.AllowedPaths) == 1, "spawn.commands dropped, allowed_paths kept"},
 		{cfg.Daemon.MCPHTTP.Enabled && cfg.Daemon.MCPHTTP.RequireAuth, "mcp_http.enabled kept, require_auth back to its default (true)"},
 		{cfg.Relay == Defaults().Relay, "relay is all or nothing: back to its defaults"},
-		{cfg.Telegram == (TelegramConfig{}), "telegram is all or nothing: unset"},
+		{reflect.DeepEqual(cfg.Telegram, TelegramConfig{}), "telegram is all or nothing: unset"},
 		{len(cfg.Approvals.Tools) > 0 && cfg.Approvals.TimeoutSeconds == 45, "remote_tool_approval.timeout_seconds back to default, enabled kept (migrated to approvals)"},
 	}
 	for _, c := range checks {
@@ -303,7 +304,7 @@ slack:
 	if cfg.Relay.Enabled || cfg.Relay.APIKey != "" || cfg.Relay.URL != defaultRelayURL {
 		t.Errorf("relay = %+v; want the defaults (off, no key)", cfg.Relay)
 	}
-	if cfg.Telegram != (TelegramConfig{}) || cfg.Slack != (SlackConfig{}) {
+	if !reflect.DeepEqual(cfg.Telegram, TelegramConfig{}) || cfg.Slack != (SlackConfig{}) {
 		t.Errorf("telegram %+v slack %+v; want both unset", cfg.Telegram, cfg.Slack)
 	}
 	for _, section := range []string{"relay", "telegram", "slack"} {

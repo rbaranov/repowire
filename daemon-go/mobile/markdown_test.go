@@ -18,6 +18,7 @@ func TestTelegramMarkdown(t *testing.T) {
 		"## Heading **x**":                                         "<b>Heading <b>x</b></b>",
 		"- one\n- **two**\n  - nested\n3. three":                   "• one\n• <b>two</b>\n  • nested\n3. three",
 		"> quoted <b>\n> more":                                     "<blockquote>quoted &lt;b&gt;\nmore</blockquote>",
+		"> one\n> two\n> three\n> four\n> five":                    "<blockquote expandable>one\ntwo\nthree\nfour\nfive</blockquote>",
 		"```go\nif a < b {}\n```":                                  "<pre>if a &lt; b {}</pre>",
 		"a | b\nno table here":                                     "a | b\nno table here",
 		"para one\n\npara two":                                     "para one\n\npara two",

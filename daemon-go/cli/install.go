@@ -1690,7 +1690,7 @@ func runBot(name string, argv []string) int {
 	peer := mobile.NewDaemonPeer(daemonURL, cfg.Daemon.AuthToken, name, "/"+name, "default")
 	switch name {
 	case "telegram":
-		if err := mobile.NewTelegram(cfg.Telegram.BotToken, cfg.Telegram.ChatID, peer).Run(ctx); err != nil {
+		if err := mobile.NewTelegram(cfg.Telegram.BotToken, cfg.Telegram.ChatID, peer).WithMachineLabels(cfg.Telegram.MachineLabels).Run(ctx); err != nil {
 			return fatal(err)
 		}
 	case "slack":

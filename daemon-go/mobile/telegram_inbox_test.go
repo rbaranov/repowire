@@ -713,8 +713,44 @@ func TestTelegramSwipeReplyStillAnswersTheAsk(t *testing.T) {
 	}
 }
 
-// An item its sender closed (#732): the bridge clears the buttons on every
-// message that rendered it and threads one note under the first.
+// A question this run pushed and its asker then closed says so in its own
+// message: the buttons go, the text gains one line, and the chat gets no new
+// message.
+func TestTelegramClosesAWithdrawnQuestionInPlace(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
+	bot.handleInboxItem(context.Background(), inboxFrame("inb-30", "ask", "Stop the collector after the 29th?\n\n[[Yes | No]]", "", map[string]any{"correlation_id": "ask-30"}))
+	pushed := api.sent()
+	if len(pushed) != 1 {
+		t.Fatalf("pushed = %+v", pushed)
+	}
+	// Withdrawn on another machine: home records it as closed, reason "withdrawn".
+	frame := map[string]any{"type": "inbox_resolved", "item_id": "inb-30", "resolution": "closed", "by": "", "reason": "withdrawn", "refs": []any{"301"}}
+	if err := bot.onInboxResolved(context.Background(), frame); err != nil {
+		t.Fatal(err)
+	}
+	api.mu.Lock()
+	calls := append([]telegramCall(nil), api.calls...)
+	api.mu.Unlock()
+	last := calls[len(calls)-1]
+	text, _ := last.payload["text"].(string)
+	markup, _ := last.payload["reply_markup"].(map[string]any)
+	if last.method != "editMessageText" || !strings.HasPrefix(text, pushed[0].payload["text"].(string)) || !strings.Contains(text, closedNote) || len(markup["inline_keyboard"].([]any)) != 0 {
+		t.Fatalf("last call = %+v", last)
+	}
+	if sent := api.sent(); len(sent) != 1 {
+		t.Fatalf("a closed question added a message: %+v", sent)
+	}
+	// Closed once: a second frame for the same item has no text to edit and
+	// falls back to the quiet note.
+	if _, again := bot.takeQuestion("inb-30"); again {
+		t.Fatal("the question is still remembered after it closed")
+	}
+}
+
+// An item its sender closed (#732) that this run did not push (the bridge
+// restarted since): the buttons go on every message that rendered it, and one
+// note under the first says it is closed, without a sound.
 func TestTelegramMarksAWithdrawnItem(t *testing.T) {
 	api := newFakeTelegramAPI(t, nil)
 	bot, _ := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
@@ -735,8 +771,62 @@ func TestTelegramMarksAWithdrawnItem(t *testing.T) {
 	}
 	note := calls[2]
 	reply, _ := note.payload["reply_parameters"].(map[string]any)
-	if note.method != "sendMessage" || reply["message_id"] != float64(501) || !strings.Contains(note.payload["text"].(string), "Withdrawn by @alpha: found it") {
+	if note.method != "sendMessage" || reply["message_id"] != float64(501) || !strings.Contains(note.payload["text"].(string), closedNote) || note.payload["disable_notification"] != true {
 		t.Fatalf("note = %+v", note)
+	}
+}
+
+// An agent on another machine reads by its session's title and the machine's
+// short name; with no roster the label home derived stands, still without the
+// machine's id spelled out.
+func TestTelegramNamesARemoteSenderByItsTitle(t *testing.T) {
+	r := newAgentRig(t)
+	r.rows = append(r.rows, map[string]any{"peer_id": "repow-1-aa", "machine": "desk.local", "address": "repow-1-aa@desk.local", "display_name": "fix-the-export@desk.local",
+		"role": "agent", "status": "online", "metadata": map[string]any{"native_name": "Fix the export: fonts"}})
+	r.bot.WithMachineLabels(map[string]string{"desk.local": "desk"})
+	item := map[string]any{"kind": "ask", "from": "fix-the-export@desk.local", "from_label": "Fix the export on desk.local", "from_peer_id": "remote:desk.local:repow-1-aa"}
+	if got := r.bot.itemHeader(context.Background(), item); got != "❓ Fix the export: fonts, desk" {
+		t.Fatalf("header = %q", got)
+	}
+	// An agent the roster does not list, on a machine with no label.
+	item["from_peer_id"], item["from_label"] = "remote:lab.local:repow-9-zz", "Tidy the logs on lab.local"
+	if got := r.bot.itemHeader(context.Background(), item); got != "❓ Tidy the logs, lab" {
+		t.Fatalf("header = %q", got)
+	}
+	// A local sender keeps the label its own daemon gave it.
+	local := map[string]any{"kind": "ask", "from": "bob", "from_label": "Repowire 3", "from_peer_id": "repow-1-bb"}
+	if got := r.bot.itemHeader(context.Background(), local); got != "❓ Repowire 3" {
+		t.Fatalf("header = %q", got)
+	}
+}
+
+// Keys of keyboards sent before they were renamed still work.
+func TestTelegramKeepsOldKeyboardKeys(t *testing.T) {
+	for _, key := range []string{keyInbox, "📥 inbox"} {
+		if !inboxKey(key) || plainText(key) {
+			t.Fatalf("%q is not the inbox key", key)
+		}
+	}
+	for _, key := range []string{keyPeers, "📋 agents", "📋 peers"} {
+		if !peersKey(key) || plainText(key) || !agentsCommand(key) {
+			t.Fatalf("%q is not the agents key", key)
+		}
+	}
+}
+
+// Closed some other way (it could not be delivered, a follow-up replaced it):
+// the human is told why, in a note, as before.
+func TestTelegramKeepsTheNoteForOtherClosings(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
+	bot.handleInboxItem(context.Background(), inboxFrame("inb-31", "ask", "Ship it?", "", map[string]any{"correlation_id": "ask-31"}))
+	frame := map[string]any{"type": "inbox_resolved", "item_id": "inb-31", "resolution": "closed", "reason": "superseded by a follow-up", "refs": []any{"301"}}
+	if err := bot.onInboxResolved(context.Background(), frame); err != nil {
+		t.Fatal(err)
+	}
+	sent := api.sent()
+	if note := sent[len(sent)-1]; len(sent) != 2 || !strings.Contains(note.payload["text"].(string), "Closed: superseded by a follow-up") || note.payload["disable_notification"] == true {
+		t.Fatalf("sent = %+v", sent)
 	}
 }
 

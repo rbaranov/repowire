@@ -186,6 +186,12 @@ type mdStyle struct {
 	bullet               string
 }
 
+// A quotation of this many lines or runes is folded in Telegram.
+const (
+	telegramQuoteLines = 4
+	telegramQuoteRunes = 320
+)
+
 var telegramStyle = mdStyle{
 	escape: htmlEscape,
 	bold:   func(s string) string { return "<b>" + s + "</b>" },
@@ -197,8 +203,14 @@ var telegramStyle = mdStyle{
 	},
 	pre:     func(lines []string) string { return "<pre>" + htmlEscape(strings.Join(lines, "\n")) + "</pre>" },
 	heading: func(s string) string { return "<b>" + s + "</b>" },
-	quote:   func(s string) string { return "<blockquote>" + s + "</blockquote>" },
-	bullet:  "•",
+	// A long quotation is folded: it shows its first lines and opens with a tap.
+	quote: func(s string) string {
+		if strings.Count(s, "\n") >= telegramQuoteLines || utf8.RuneCountInString(s) > telegramQuoteRunes {
+			return "<blockquote expandable>" + s + "</blockquote>"
+		}
+		return "<blockquote>" + s + "</blockquote>"
+	},
+	bullet: "•",
 }
 
 var slackStyle = mdStyle{
