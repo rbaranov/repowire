@@ -160,7 +160,7 @@ func samePayload(a, b map[string]any) bool {
 }
 
 // Telegram: the human's message gets 👍 when it is sent and 👀 once carol
-// has read it; ✓ Done on a question closes it with an empty reply and takes
+// has read it; ✓ Без ответа on a question closes it with an empty reply and takes
 // the buttons off; a choice question shows its options, not Done.
 func TestTelegramBridgeAtTheBotAPI(t *testing.T) {
 	s := mailStack(t)
@@ -185,11 +185,11 @@ func TestTelegramBridgeAtTheBotAPI(t *testing.T) {
 		t.Fatalf("a read receipt is a reaction, not a message (%d sent)", n)
 	}
 
-	// ✓ Done on a free-text question.
+	// ✓ Без ответа on a free-text question.
 	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "human", "text": "deploy now?"}))
 	cid, _ := asked["correlation_id"].(string)
 	var doneData string
-	pushed := api.find(t, "the question with ✓ Done", func(c apiCall) bool {
+	pushed := api.find(t, "the question with ✓ Без ответа", func(c apiCall) bool {
 		if c.method != "sendMessage" || !strings.Contains(fmt.Sprint(c.payload["text"]), "deploy now?") {
 			return false
 		}
@@ -200,7 +200,7 @@ func TestTelegramBridgeAtTheBotAPI(t *testing.T) {
 		}
 		button := rows[0].([]any)[0].(map[string]any)
 		doneData, _ = button["callback_data"].(string)
-		return button["text"] == "✓ Done"
+		return button["text"] == "✓ Без ответа"
 	})
 	if strings.Contains(fmt.Sprint(pushed.payload["text"]), "[ask #") {
 		t.Fatalf("the question still carries its ask id: %v", pushed.payload["text"])
@@ -208,11 +208,15 @@ func TestTelegramBridgeAtTheBotAPI(t *testing.T) {
 	messageID := 0
 	_, _ = fmt.Sscan(pushed.id, &messageID)
 	api.updates <- map[string]any{"callback_query": map[string]any{"id": "cb-1", "data": doneData, "message": map[string]any{"message_id": messageID, "chat": chat}}}
-	api.find(t, "the buttons taken off the question", func(c apiCall) bool {
+	// The answer stays with its question: the buttons give way to one that only shows it.
+	api.find(t, "the answer left on the question", func(c apiCall) bool {
 		return c.method == "editMessageReplyMarkup" && samePayload(c.payload, map[string]any{
-			"chat_id": "42", "message_id": float64(messageID), "reply_markup": map[string]any{"inline_keyboard": []any{}}})
+			"chat_id": "42", "message_id": float64(messageID), "reply_markup": map[string]any{"inline_keyboard": []any{
+				[]any{map[string]any{"text": "✓ Без ответа", "callback_data": "ix:n:-"}}}}})
 	})
-	api.find(t, "✓ Done said", func(c apiCall) bool { return c.method == "sendMessage" && c.payload["text"] == "✓ Done" })
+	api.find(t, "✓ Без ответа said", func(c apiCall) bool {
+		return c.method == "sendMessage" && c.payload["text"] == "✓ Без ответа"
+	})
 	if ask, ok := s.asks.Get(cid); !ok || !ask.Closed {
 		t.Fatalf("Done left the question open: %+v", ask)
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,13 @@ type Telegram struct {
 	lastShown int64
 	// writeFrame sends a frame (a receipt) to the daemon; tests replace it.
 	writeFrame func(context.Context, any) error
+	// machineLabels are the short names machines read by in the chat
+	// (telegram.machine_labels), by machine id.
+	machineLabels map[string]string
+	// questions is the last message of each question this run has pushed, so
+	// a question its asker closes is marked in place (onInboxResolved).
+	questions     map[string]shownQuestion
+	questionOrder []string
 }
 
 func NewTelegram(token, chatID string, daemon *DaemonPeer) *Telegram {
@@ -62,6 +70,12 @@ func NewTelegram(token, chatID string, daemon *DaemonPeer) *Telegram {
 		inbox: make(chan map[string]any, 64), pushTimeout: 45 * time.Second, retryDelay: time.Second,
 		writeFrame: daemon.Write,
 	}
+}
+
+// WithMachineLabels sets the short names machines read by in the chat.
+func (b *Telegram) WithMachineLabels(labels map[string]string) *Telegram {
+	b.machineLabels = labels
+	return b
 }
 
 // WithAPIBase points the bridge at another Bot API server: a self-hosted
@@ -238,7 +252,7 @@ func (b *Telegram) askMarkup(cid string, raw any) any {
 		}
 	}
 	if len(rows) == 0 {
-		rows = append(rows, []any{map[string]string{"text": "✓ Done", "callback_data": "ack:" + cid}})
+		rows = append(rows, []any{map[string]string{"text": doneLabel, "callback_data": "ack:" + cid}})
 	}
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -370,7 +384,7 @@ func (b *Telegram) onCallback(ctx context.Context, data string, messageID int64)
 			return fmt.Errorf("ack %s failed", shortID(cid))
 		}
 		b.clearKeyboard(ctx, messageID)
-		return b.send(ctx, "✓ Done", nil)
+		return b.send(ctx, doneLabel, nil)
 	case strings.HasPrefix(data, "deny:"):
 		return b.answer(ctx, strings.TrimPrefix(data, "deny:"), "", "denied")
 	case strings.HasPrefix(data, "answer:"):
@@ -429,9 +443,9 @@ func (b *Telegram) onText(ctx context.Context, text string, messageIDs ...int64)
 	switch {
 	case command == "/start" || command == "/help":
 		return b.send(ctx, telegramHelp, nil)
-	case command == "/agents" || command == "/peers" || command == "/list" || text == keyPeers || text == legacyKeyPeers:
+	case command == "/agents" || command == "/peers" || command == "/list" || peersKey(text):
 		return b.sendPeers(ctx)
-	case command == "/inbox" || text == keyInbox:
+	case command == "/inbox" || inboxKey(text):
 		return b.sendInbox(ctx)
 	case command == "/all":
 		return b.sendAll(ctx, strings.TrimSpace(text[len(command):]))
@@ -635,11 +649,16 @@ func (b *Telegram) keyboardEnabled() bool {
 // The persistent keyboard: what needs you and who is there. Addressing is in
 // the message itself (@name), so the keyboard holds no targets.
 const (
-	keyInbox = "📥 inbox"
-	keyPeers = "📋 agents"
-	// legacyKeyPeers is the button on keyboards sent before it was renamed.
-	legacyKeyPeers = "📋 peers"
+	keyInbox = "📥 ждут ответа"
+	keyPeers = "📋 сессии"
 )
+
+// Buttons of keyboards sent before they were renamed: a chat keeps its old
+// keyboard until the next message that carries one.
+var legacyKeysInbox, legacyKeysPeers = []string{"📥 inbox"}, []string{"📋 agents", "📋 peers"}
+
+func inboxKey(text string) bool { return text == keyInbox || slices.Contains(legacyKeysInbox, text) }
+func peersKey(text string) bool { return text == keyPeers || slices.Contains(legacyKeysPeers, text) }
 
 func (b *Telegram) replyKeyboard() map[string]any {
 	return map[string]any{
@@ -651,7 +670,7 @@ func (b *Telegram) replyKeyboard() map[string]any {
 // plainText is text the human typed to the conversation: not a command, a
 // keyboard key, or a message addressed with @name.
 func plainText(text string) bool {
-	if strings.HasPrefix(text, "/") || text == keyPeers || text == legacyKeyPeers || text == keyInbox || text == "❌ clear" {
+	if strings.HasPrefix(text, "/") || peersKey(text) || inboxKey(text) || text == "❌ clear" {
 		return false
 	}
 	_, _, _, targeted := parseTargeted(text, false)

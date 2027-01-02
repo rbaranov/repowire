@@ -169,6 +169,10 @@ type RelayConfig struct {
 type TelegramConfig struct {
 	BotToken string `yaml:"bot_token"`
 	ChatID   string `yaml:"chat_id"`
+	// MachineLabels are the short names a person reads for machines in the
+	// chat, by machine id: {"build-box.local": "build"}. A machine without
+	// one reads by its id.
+	MachineLabels map[string]string `yaml:"machine_labels"`
 }
 
 // HumanConfig shapes the daemon-owned human peer and its inbox. Telegram,

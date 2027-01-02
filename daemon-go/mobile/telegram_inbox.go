@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // Telegram as a surface of the human inbox (#466). The daemon pushes each
@@ -154,7 +156,7 @@ func (b *Telegram) writeReceipt(ctx context.Context, deliveryID string, refs []s
 // message it rendered, in order.
 func (b *Telegram) pushInboxItem(ctx context.Context, item map[string]any, replyToRef string) ([]string, error) {
 	id := textField(item, "id")
-	header := inboxHeader(item)
+	header := b.itemHeader(ctx, item)
 	text := textField(item, "text")
 	if freeTextAsk(item) {
 		// The line of offered replies is shown as buttons, not as text.
@@ -183,6 +185,9 @@ func (b *Telegram) pushInboxItem(ctx context.Context, item map[string]any, reply
 		}
 		refs = append(refs, strconv.FormatInt(sent.MessageID, 10))
 		b.noteShown(sent.MessageID)
+		if index == len(chunks)-1 && textField(item, "kind") == "ask" {
+			b.rememberQuestion(id, shownQuestion{message: sent.MessageID, chunk: chunk})
+		}
 	}
 	if attachments, ok := item["attachments"].([]any); ok {
 		for _, raw := range attachments {
@@ -225,9 +230,75 @@ func (b *Telegram) callWithRetry(ctx context.Context, method string, payload, ou
 }
 
 func inboxHeader(item map[string]any) string {
-	prefix := map[string]string{"ask": "❓ ", "answer": "↩ ", "broadcast": "📢 "}[textField(item, "kind")]
-	return prefix + senderLabel(textField(item, "from_label"), textField(item, "from"), item["from_remote"])
+	return inboxPrefix(item) + senderLabel(textField(item, "from_label"), textField(item, "from"), item["from_remote"])
 }
+
+func inboxPrefix(item map[string]any) string {
+	return map[string]string{"ask": "❓ ", "answer": "↩ ", "broadcast": "📢 "}[textField(item, "kind")]
+}
+
+// itemHeader is who an item is from. An agent on another machine reads by
+// its session's own title and the machine's short name ("Fix the export,
+// desk"): the label home derives for it comes from the display name alone,
+// which has lost the title's case, punctuation and script, and it spells the
+// machine's id out. The title is in the roster of every machine; with no
+// roster or no such agent in it, the derived label stands.
+func (b *Telegram) itemHeader(ctx context.Context, item map[string]any) string {
+	ref := proto.Remote(textField(item, "from_peer_id"))
+	if ref == nil {
+		return inboxHeader(item)
+	}
+	label := senderLabel(textField(item, "from_label"), textField(item, "from"), item["from_remote"])
+	title := strings.TrimSuffix(strings.TrimSuffix(label, " on "+ref.Machine), "@"+ref.Machine)
+	if rows, _, err := b.agentRoster(ctx, false); err == nil {
+		for _, t := range rows {
+			if t.id == string(ref.PeerID) && t.machine == ref.Machine && t.label != "" {
+				title = t.label
+				break
+			}
+		}
+	}
+	return inboxPrefix(item) + title + ", " + b.machineName(ref.Machine)
+}
+
+// shownQuestion is the last message that rendered a question: the message
+// and what it says, so a closing line can be added to it.
+type shownQuestion struct {
+	message int64
+	chunk   mdChunk
+}
+
+const maxShownQuestions = 200
+
+func (b *Telegram) rememberQuestion(id string, q shownQuestion) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.questions == nil {
+		b.questions = map[string]shownQuestion{}
+	}
+	if _, known := b.questions[id]; !known {
+		b.questionOrder = append(b.questionOrder, id)
+	}
+	b.questions[id] = q
+	for len(b.questionOrder) > maxShownQuestions {
+		delete(b.questions, b.questionOrder[0])
+		b.questionOrder = b.questionOrder[1:]
+	}
+}
+
+func (b *Telegram) takeQuestion(id string) (shownQuestion, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	q, ok := b.questions[id]
+	delete(b.questions, id)
+	return q, ok
+}
+
+// doneLabel is the button that closes a question without words.
+const doneLabel = "✓ Без ответа"
+
+// closedNote is the line a question gets when its asker closed it.
+const closedNote = "Вопрос снят, отвечать не нужно."
 
 // inboxMarkup is the buttons an item carries: the options of a choice
 // question, and Done on any other question, which closes it without words;
@@ -247,7 +318,7 @@ func (b *Telegram) inboxMarkup(id string, item map[string]any) any {
 			b.rememberOptions(replyOptionsKey+id, replies)
 			return map[string]any{"inline_keyboard": rows}
 		}
-		return map[string]any{"inline_keyboard": []any{[]any{map[string]string{"text": "✓ Done", "callback_data": "ix:a:" + id}}}}
+		return map[string]any{"inline_keyboard": []any{[]any{map[string]string{"text": doneLabel, "callback_data": "ix:a:" + id}}}}
 	}
 	rows := []any{}
 	options, _ := question["options"].([]any)
@@ -374,7 +445,7 @@ func (b *Telegram) onInboxCallback(ctx context.Context, data string, messageID i
 		}
 		return nil
 	case "a":
-		return b.replyInbox(ctx, id, messageID, map[string]any{"surface": "telegram", "text": ""}, "✓ Done")
+		return b.replyInbox(ctx, id, messageID, map[string]any{"surface": "telegram", "text": ""}, doneLabel)
 	case "o":
 		if len(parts) != 3 {
 			return nil
@@ -660,9 +731,13 @@ func splitMessage(text string, limit int) []string {
 }
 
 // onInboxResolved marks the messages that rendered an item its sender closed
-// (#732): their buttons go, and one reply under the first says who closed it
-// and why. A bot can only replace a message's text with all of it, so the
-// note is a reply rather than an edit of the original.
+// (#732): their buttons go, and the chat is told it is closed. A question its
+// asker withdrew or closed says so in its own last message: the human has
+// nothing to do, so the chat gets no new message and the phone no sound. A
+// bot can only replace a message's text with all of it, so that needs the
+// text this run pushed (rememberQuestion); without it, and for every other
+// ending (expired, the human's own send unanswered), one reply under the
+// first message says who closed it and why.
 func (b *Telegram) onInboxResolved(ctx context.Context, message map[string]any) error {
 	var refs []int64
 	rawRefs, _ := message["refs"].([]any)
@@ -674,11 +749,30 @@ func (b *Telegram) onInboxResolved(ctx context.Context, message map[string]any) 
 	if len(refs) == 0 {
 		return nil
 	}
+	// Withdrawn by its asker, here or on another machine (home records that
+	// one as closed, with the reason "withdrawn").
+	resolution, reason := textField(message, "resolution"), textField(message, "reason")
+	byAsker := textField(message, "sent_to") == "" && (resolution == "withdrawn" || (resolution == "closed" && reason == "withdrawn"))
+	q, shown := b.takeQuestion(textField(message, "item_id"))
 	for _, ref := range refs {
-		b.clearKeyboard(ctx, ref)
+		if !(byAsker && shown && ref == q.message) {
+			b.clearKeyboard(ctx, ref)
+		}
+	}
+	if byAsker && shown {
+		chunk := mdChunk{rich: q.chunk.rich + "\n\n<i>" + htmlEscape(closedNote) + "</i>", plain: q.chunk.plain + "\n\n" + closedNote}
+		payload := map[string]any{"chat_id": b.chatID, "message_id": q.message, "text": chunk.rich, "parse_mode": "HTML",
+			"reply_markup": map[string]any{"inline_keyboard": []any{}}}
+		if err := b.callFormatted(ctx, "editMessageText", payload, chunk, nil); err == nil {
+			return nil
+		}
+		b.clearKeyboard(ctx, q.message)
 	}
 	note := resolvedNote(message)
-	return b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": note,
+	if byAsker {
+		note = "↩︎ " + closedNote
+	}
+	return b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": note, "disable_notification": byAsker,
 		"reply_parameters": map[string]any{"message_id": refs[0], "allow_sending_without_reply": true}}, nil)
 }
 

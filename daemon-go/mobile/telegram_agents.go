@@ -39,7 +39,19 @@ type agentTarget struct {
 	// ("" for none); sectionOrder is that section's place among the others.
 	section      string
 	sectionOrder int
+	// place is how the machine reads in the chat (machineName); "" reads by
+	// the machine's id.
+	place string
 }
+
+// where is the machine as a row names it.
+func (t agentTarget) where() string {
+	if t.place != "" {
+		return t.place
+	}
+	return agentMachine(t.machine)
+}
+
 type agentPicker struct {
 	creation      string
 	user, message int64
@@ -93,7 +105,7 @@ func agentContext(m map[string]any) bool {
 	return m["message_thread_id"] == nil && m["is_topic_message"] != true && m["business_connection_id"] == nil && m["external_reply"] == nil
 }
 func agentsCommand(s string) bool {
-	if s == keyPeers || s == legacyKeyPeers {
+	if peersKey(s) {
 		return true
 	}
 	words := strings.Fields(s)
@@ -220,7 +232,7 @@ func (b *Telegram) agentRoster(ctx context.Context, activeOnly bool) ([]agentTar
 			}
 			address = id
 		}
-		target := agentTarget{id: id, machine: machine, address: address, label: agentTitle(p, machine), name: textField(p, "display_name"), status: status, backend: textField(p, "backend")}
+		target := agentTarget{id: id, machine: machine, address: address, label: agentTitle(p, machine), name: textField(p, "display_name"), status: status, backend: textField(p, "backend"), place: b.machineName(machine)}
 		if section, ok := p["section"].(map[string]any); ok {
 			target.section = textField(section, "name")
 			if order, ok := section["order"].(float64); ok {
@@ -270,6 +282,15 @@ func agentMachine(s string) string {
 		return "этот мак"
 	}
 	return strings.TrimSuffix(s, ".local")
+}
+
+// machineName is how a machine reads in the chat: its label from
+// telegram.machine_labels, else its id without ".local".
+func (b *Telegram) machineName(machine string) string {
+	if label := b.machineLabels[machine]; label != "" {
+		return label
+	}
+	return agentMachine(machine)
 }
 
 // agentTitle is the session's own title. The daemon's label is made for a
@@ -342,7 +363,7 @@ func agentPage(token string, p *agentPicker, page int) (string, any) {
 			text.WriteString(" · " + html.EscapeString(shortAgent(runtime, 12)))
 		}
 		if len(machines) > 1 {
-			text.WriteString(" (" + html.EscapeString(shortAgent(agentMachine(t.machine), 20)) + ")")
+			text.WriteString(" (" + html.EscapeString(shortAgent(t.where(), 20)) + ")")
 		}
 		if t.status == "busy" {
 			text.WriteString(" ⏳")
